@@ -21,9 +21,8 @@ If losing the data on restart would be a bug, do not put it only in `stores/**`.
 |---|---|
 | `database/init.sql` | Base schema for a brand-new database |
 | `database/init.js` | Creates `database/database.db` from `init.sql`, then runs migrations |
-| `database/migrate.js` | Runs all SQL and JS migrations |
-| `database/migrations/*.sql` | SQL migration history |
-| `database/migrations/JSMigrations/*.js` | JavaScript migration history |
+| `database/migrate.js` | Runs the migrations in `database/migrations-v2/` in filename order |
+| `database/migrations-v2/*.js` | Migration steps; applied steps are recorded in the `schema_migrations_v2` table |
 | `modules/database.js` | Shared database helpers: `dbGet`, `dbRun`, `dbGetAll` |
 | `modules/test-helpers/test-schema.sql` | Schema used by tests |
 

@@ -46,7 +46,8 @@ async function migrate() {
 
     const database = new sqlite3.Database(databasePath);
     try {
-        await run(database, "PRAGMA foreign_keys = ON");
+        // Migrations rebuild tables by renaming them; SQLite recommends foreign keys off while doing that.
+        await run(database, "PRAGMA foreign_keys = OFF");
         const files = fs
             .readdirSync(migrationDirectory)
             .filter((file) => /^\d+_.+\.js$/.test(file) && file !== "00_helpers.js")

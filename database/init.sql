@@ -46,8 +46,7 @@ CREATE TABLE IF NOT EXISTS "classroom" (
 CREATE TABLE IF NOT EXISTS "classusers" (
     "classId" INTEGER NOT NULL,
     "studentId" INTEGER NOT NULL,
-    "digiPogs" INTEGER,
-    "tags" TEXT
+    "digiPogs" INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS "custom_polls" (
@@ -78,7 +77,7 @@ CREATE TABLE IF NOT EXISTS "digipog_pools" (
     "description" TEXT NOT NULL DEFAULT 'None',
     "amount" INTEGER NOT NULL DEFAULT 0,
     share_item INTEGER DEFAULT NULL,
-    pin,
+    pin TEXT,
     PRIMARY KEY ("id" AUTOINCREMENT)
 );
 
@@ -204,6 +203,12 @@ CREATE TABLE IF NOT EXISTS "temp_user_creation_data" (
     "secret" TEXT UNIQUE
 );
 
+CREATE TABLE IF NOT EXISTS "used_authorization_codes" (
+    code_hash TEXT NOT NULL UNIQUE,
+    used_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS "user_roles" (
     "userId" INTEGER NOT NULL,
     "roleId" INTEGER NOT NULL,
@@ -255,12 +260,12 @@ CREATE INDEX IF NOT EXISTS "idx_notifications_user_id" ON "notifications" ("user
 CREATE INDEX IF NOT EXISTS "idx_notifications_user_read" ON "notifications" ("user_id", "is_read");
 CREATE INDEX IF NOT EXISTS "idx_oauth_grants_app" ON "oauth_grants" ("app_id");
 CREATE INDEX IF NOT EXISTS "idx_oauth_grants_user_app" ON "oauth_grants" ("user_id", "app_id");
-CREATE UNIQUE INDEX IF NOT EXISTS "idx_refresh_token_hash_unique" ON "refresh_tokens" ("token_hash");
 CREATE INDEX IF NOT EXISTS "idx_refresh_tokens_type" ON "refresh_tokens" ("token_type");
 CREATE INDEX IF NOT EXISTS "idx_refresh_tokens_user_type" ON "refresh_tokens" ("user_id", "token_type");
 CREATE INDEX IF NOT EXISTS "idx_user_roles_class_user" ON "user_roles" ("classId", "userId");
 CREATE INDEX IF NOT EXISTS "idx_user_roles_role_class" ON "user_roles" ("roleId", "classId");
 CREATE UNIQUE INDEX IF NOT EXISTS "idx_user_roles_unique" ON "user_roles" ("userId", "roleId", COALESCE("classId", -1));
+CREATE INDEX IF NOT EXISTS "idx_used_auth_codes_expires" ON "used_authorization_codes" ("expires_at");
 CREATE INDEX IF NOT EXISTS "idx_user_roles_user_class" ON "user_roles" ("userId", "classId");
 CREATE INDEX IF NOT EXISTS "idx_user_tokens_expires" ON "user_tokens" ("expires_at");
 CREATE INDEX IF NOT EXISTS "idx_user_tokens_purpose_hash" ON "user_tokens" ("purpose", "token_hash");
@@ -271,6 +276,9 @@ CREATE TABLE IF NOT EXISTS "schema_migrations_v2" (
     applied_at TEXT NOT NULL
 );
 
+-- This schema already matches what these steps produce, so mark them applied for new databases.
+-- "01_normalize_legacy_schema" also skips every 01_0x step. 02_roles_and_permissions is left
+-- unmarked on purpose: it seeds the default roles. 05_00_consolidate_exchanges has nothing to move.
 INSERT INTO "schema_migrations_v2" (name, applied_at) VALUES
     ('01_normalize_legacy_schema', datetime('now')),
     ('03_polls_and_transactions', datetime('now')),

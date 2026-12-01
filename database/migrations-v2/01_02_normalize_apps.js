@@ -1,7 +1,9 @@
-const { columns, rebuild, runStep, tableExists } = require("./00_helpers");
+const { all, columns, run, runStep, tableExists } = require("./00_helpers");
 
 /**
- * Normalizes the legacy apps table when it uses the old owner column.
+ * Drops the legacy apps table (owner/key/full columns).
+ * v3 apps need a digipog pool, share item and hashed API key, none of which legacy apps had,
+ * so they cannot be carried over; 04_features_and_tokens recreates an empty v3 apps table.
  *
  * @param {import("sqlite3").Database} database
  * @returns {Promise<void>}
@@ -12,23 +14,10 @@ async function runMigration(database) {
         "01_02_normalize_apps",
         async () => {
             if (!(await tableExists(database, "apps"))) return;
-            const appColumns = await columns(database, "apps");
-            if (!appColumns.includes("owner")) return;
-            await rebuild(
-                database,
-                "apps",
-                `CREATE TABLE apps__migration (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    name TEXT NOT NULL,
-                    description TEXT,
-                    owner_user_id INTEGER NOT NULL,
-                    share_item_id INTEGER NOT NULL,
-                    pool_id INTEGER NOT NULL,
-                    client_secret_hash TEXT
-                )`,
-                `INSERT INTO apps__migration (id, name, owner_user_id, share_item_id, pool_id)
-                 SELECT id, name, owner, 0, 0 FROM apps__migration_source`
-            );
+            if (!(await columns(database, "apps")).includes("owner")) return;
+            const [{ count }] = await all(database, "SELECT COUNT(*) AS count FROM apps");
+            if (count) console.warn(`Dropping ${count} legacy app(s); their owners must re-register them in v3.`);
+            await run(database, "DROP TABLE apps");
         },
         ["01_normalize_legacy_schema"]
     );

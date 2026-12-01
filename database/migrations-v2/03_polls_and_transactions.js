@@ -1,4 +1,40 @@
-const { all, columns, mark, rebuild, run, tableExists } = require("./00_helpers");
+const { all, columns, rebuild, runStep, tableExists } = require("./00_helpers");
+
+/**
+ * Parses a legacy button response into a list of selected answers.
+ *
+ * @param {unknown} buttonResponse
+ * @returns {string[]}
+ */
+function parseButtonAnswers(buttonResponse) {
+    if (buttonResponse == null || buttonResponse === "") return [];
+    try {
+        const parsed = JSON.parse(String(buttonResponse));
+        if (Array.isArray(parsed)) return parsed.map(String);
+        if (typeof parsed === "string") return [parsed];
+        return [];
+    } catch {
+        return [String(buttonResponse)];
+    }
+}
+
+/**
+ * Normalizes poll options so each has a stable `id` (its index) and an `isCorrect` flag.
+ *
+ * @param {unknown} responses
+ * @returns {Array<Record<string, unknown>>}
+ */
+function normalizePollResponses(responses) {
+    if (!responses || typeof responses !== "object") return [];
+    const list = Array.isArray(responses) ? responses : Object.values(responses);
+    return list.map((response, index) => {
+        const normalized = response && typeof response === "object" ? { ...response } : { answer: response };
+        normalized.id = normalized.id ?? index;
+        normalized.isCorrect = Boolean(normalized.isCorrect ?? normalized.correct);
+        delete normalized.correct;
+        return normalized;
+    });
+}
 
 /**
  * Converts legacy poll and transaction representations.
@@ -7,10 +43,7 @@ const { all, columns, mark, rebuild, run, tableExists } = require("./00_helpers"
  * @returns {Promise<void>}
  */
 async function runMigration(database) {
-    const applied = await all(database, "SELECT 1 FROM schema_migrations_v2 WHERE name = ?", ["03_polls_and_transactions"]);
-    if (applied.length) return;
-    await run(database, "BEGIN IMMEDIATE");
-    try {
+    await runStep(database, "03_polls_and_transactions", async () => {
         const customPollColumns = await columns(database, "custom_polls");
         const promptMD = customPollColumns.includes("promptMD") ? "promptMD" : "prompt";
         const promptHTML = customPollColumns.includes("promptHTML") ? "promptHTML" : "prompt";
@@ -44,6 +77,28 @@ async function runMigration(database) {
         );
 
         const history = await all(database, "SELECT id, class, data, date FROM poll_history");
+        const pollsById = new Map();
+        const historyRows = history.map((row) => {
+            let data = {};
+            try {
+                data = JSON.parse(row.data || "{}");
+            } catch {
+                data = {};
+            }
+            const responses = normalizePollResponses(data.responses);
+            pollsById.set(row.id, { classId: row.class, responses });
+            const createdAt = Date.parse(`${row.date || ""}T00:00:00.000Z`);
+            return [
+                row.id,
+                row.class,
+                data.prompt || null,
+                responses.length ? JSON.stringify(responses) : null,
+                data.allowMultipleResponses ? 1 : 0,
+                data.blind ? 1 : 0,
+                data.allowTextResponses ? 1 : 0,
+                Number.isNaN(createdAt) ? 0 : createdAt,
+            ];
+        });
         await rebuild(
             database,
             "poll_history",
@@ -64,32 +119,44 @@ async function runMigration(database) {
                 PRIMARY KEY (id AUTOINCREMENT)
             )`,
             "INSERT INTO poll_history__migration (id, class, prompt, responses, allowMultipleResponses, blind, allowTextResponses, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            history.map((row) => {
-                let data = {};
-                try {
-                    data = JSON.parse(row.data || "{}");
-                } catch {
-                    data = {};
-                }
-                const createdAt = Date.parse(`${row.date || ""}T00:00:00.000Z`);
-                return [
-                    row.id,
-                    row.class,
-                    data.prompt || null,
-                    data.responses ? JSON.stringify(data.responses) : null,
-                    data.allowMultipleResponses ? 1 : 0,
-                    data.blind ? 1 : 0,
-                    data.allowTextResponses ? 1 : 0,
-                    Number.isNaN(createdAt) ? 0 : createdAt,
-                ];
-            })
+            historyRows
         );
 
+        // v2 poll_answers has no key, so a student can have several rows for one poll; merge them into one row.
         const answerColumns = await columns(database, "poll_answers");
         const answers = await all(
             database,
-            `SELECT pollId, userId, buttonResponse, textResponse${answerColumns.includes("classId") ? ", classId" : ""} FROM poll_answers`
+            `SELECT pollId, userId, buttonResponse, textResponse, ${answerColumns.includes("classId") ? "classId" : "NULL AS classId"}
+             FROM poll_answers ORDER BY rowid`
         );
+        const merged = new Map();
+        for (const row of answers) {
+            const key = `${row.userId}:${row.pollId}`;
+            if (!merged.has(key)) {
+                merged.set(key, { pollId: row.pollId, userId: row.userId, classId: row.classId, buttons: [], texts: [] });
+            }
+            const entry = merged.get(key);
+            entry.classId ??= row.classId;
+            for (const answer of parseButtonAnswers(row.buttonResponse)) {
+                if (!entry.buttons.includes(answer)) entry.buttons.push(answer);
+            }
+            if (row.textResponse && !entry.texts.includes(row.textResponse)) entry.texts.push(row.textResponse);
+        }
+
+        const answerRows = [...merged.values()].map((entry) => {
+            const poll = pollsById.get(entry.pollId);
+            const idsByAnswer = new Map((poll?.responses || []).map((response) => [String(response.answer), response.id]));
+            const responseIds = entry.buttons.filter((answer) => idsByAnswer.has(answer)).map((answer) => idsByAnswer.get(answer));
+            return [
+                entry.pollId,
+                entry.classId ?? poll?.classId ?? 0,
+                entry.userId,
+                JSON.stringify(responseIds),
+                // poll-service always stores button responses as a JSON array.
+                entry.buttons.length ? JSON.stringify(entry.buttons) : null,
+                entry.texts.length ? entry.texts.join("\n") : null,
+            ];
+        });
         await rebuild(
             database,
             "poll_answers",
@@ -103,8 +170,8 @@ async function runMigration(database) {
                 createdAt INTEGER,
                 PRIMARY KEY (userId, pollId)
             )`,
-            "INSERT OR IGNORE INTO poll_answers__migration (pollId, classId, userId, buttonResponse, textResponse) VALUES (?, COALESCE((SELECT class FROM poll_history WHERE id = ?), 0), ?, ?, ?)",
-            answers.map((row) => [row.pollId, row.pollId, row.userId, row.buttonResponse, row.textResponse])
+            "INSERT INTO poll_answers__migration (pollId, classId, userId, responseIds, buttonResponse, textResponse) VALUES (?, ?, ?, ?, ?, ?)",
+            answerRows
         );
 
         // Transactions are normalized here and moved into exchanges by 05_00_consolidate_exchanges.
@@ -140,13 +207,7 @@ async function runMigration(database) {
                 })
             );
         }
-
-        await mark(database, "03_polls_and_transactions");
-        await run(database, "COMMIT");
-    } catch (error) {
-        await run(database, "ROLLBACK").catch(() => undefined);
-        throw error;
-    }
+    });
 }
 
 module.exports = { run: runMigration };

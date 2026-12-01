@@ -1,7 +1,8 @@
-const { run, runStep, tableExists } = require("./00_helpers");
+const { run, runStep } = require("./00_helpers");
 
 /**
- * Drops tables that are superseded by the normalized role and pool schema.
+ * Drops tables that are superseded by the normalized role schema or no longer used by v3.
+ * digipog_pool_users is kept until 04_features_and_tokens has converted pool ownership into shares.
  *
  * @param {import("sqlite3").Database} database
  * @returns {Promise<void>}
@@ -11,8 +12,9 @@ async function runMigration(database) {
         database,
         "01_06_remove_legacy_tables",
         async () => {
-            if (await tableExists(database, "class_permissions")) await run(database, "DROP TABLE class_permissions");
-            if (await tableExists(database, "digipog_pool_users")) await run(database, "DROP TABLE digipog_pool_users");
+            for (const table of ["class_permissions", "lessons", "plugins", "stats"]) {
+                await run(database, `DROP TABLE IF EXISTS "${table}"`);
+            }
         },
         ["01_normalize_legacy_schema"]
     );

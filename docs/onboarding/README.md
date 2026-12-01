@@ -126,7 +126,7 @@ Read only what you need, but this order works well for a new contributor:
 | Add or change a REST endpoint | `api/v1/controllers/**` | A controller, a service, tests, and maybe OpenAPI comments |
 | Add or change realtime behavior | `sockets/**` | A socket module, a service, socket tests |
 | Change class, poll, role, user, digipog, or notification rules | `services/**` | A service and its tests |
-| Change persisted data | `database/migrations/**` | A new migration, service queries, `modules/test-helpers/test-schema.sql` |
+| Change persisted data | `database/migrations-v2/` | A new migration, service queries, `modules/test-helpers/test-schema.sql` |
 | Change auth or permissions | `middleware/authentication.js`, `middleware/permission-check.js`, `modules/scopes.js`, `services/role-service.js` | Middleware, scopes/roles, tests |
 | Change temporary live state | `stores/**` | A store and service code that uses it |
 | Change API documentation | Controller JSDoc and `docs/components/schemas/**` | OpenAPI comments or schema YAML |
@@ -184,7 +184,7 @@ Controllers and socket handlers should validate input, call a service, and retur
 
 ### Editing Old Database History
 
-Do not edit `database/init.sql` or an existing file under `database/migrations/**`. Add a new migration instead. Old migrations may already have run in another environment.
+Do not edit `database/init.sql` or an existing file under `database/migrations-v2/`. Add a new migration instead. Old migrations may already have run in another environment.
 
 ### Forgetting The Test Schema
 
