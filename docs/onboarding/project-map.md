@@ -60,7 +60,7 @@ The goal is simple: entry points know about the outside world, services know the
 |---|---|
 | Add a REST endpoint | A file under `api/v1/controllers/**`; shared logic in `services/**` |
 | Add a socket event | A file under `sockets/**`; shared logic in `services/**` |
-| Add a database table or column | A new migration under `database/migrations/**`; update services and tests |
+| Add a database table or column | A new migration under `database/migrations-v2/`; update services and tests |
 | Add a reusable helper | `modules/**`, if it is infrastructure or utility code |
 | Add temporary live state | `stores/**`, if it should reset on restart |
 | Add a new typed error | `errors/**` |

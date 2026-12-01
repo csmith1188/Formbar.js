@@ -21,9 +21,8 @@ If losing the data on restart would be a bug, do not put it only in `stores/**`.
 |---|---|
 | `database/init.sql` | Base schema for a brand-new database |
 | `database/init.js` | Creates `database/database.db` from `init.sql`, then runs migrations |
-| `database/migrate.js` | Runs all SQL and JS migrations |
-| `database/migrations/*.sql` | SQL migration history |
-| `database/migrations/JSMigrations/*.js` | JavaScript migration history |
+| `database/migrate.js` | Runs the migrations in `database/migrations-v2/` in filename order |
+| `database/migrations-v2/*.js` | Migration steps; applied steps are recorded in the `schema_migrations_v2` table |
 | `modules/database.js` | Shared database helpers: `dbGet`, `dbRun`, `dbGetAll` |
 | `modules/test-helpers/test-schema.sql` | Schema used by tests |
 
@@ -54,82 +53,45 @@ npm run migrate
 
 ## How Migrations Work
 
-Important: this migration runner has no tracking table.
+`database/migrate.js` runs every `NN_name.js` file in `database/migrations-v2/` in filename order (`00_helpers.js` is shared code, not a migration). Each step records its name in the `schema_migrations_v2` table when it finishes, and skips itself on later runs.
 
-That means every time `npm run migrate` runs, it attempts every migration file again from the beginning.
+A new database built from `database/init.sql` already matches the end of the chain, so `init.sql` marks most steps as applied. A v2 database, or one built by the old `database/migrations/` chain, runs every step and ends with the same schema. `database/tests/migrations.spec.js` checks this.
 
-Every migration must therefore be idempotent, which means it must be safe to run more than once.
+### Writing A Migration
 
-### SQL Migrations
-
-Use SQLite guards when SQLite supports them:
-
-```sql
-CREATE TABLE IF NOT EXISTS example_table (
-    id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_example_name ON example_table (name);
-
-DROP INDEX IF EXISTS idx_old_example;
-DROP TABLE IF EXISTS old_example_table;
-```
-
-SQLite does not support `IF NOT EXISTS` for `ALTER TABLE ADD COLUMN`. In this repo, it is acceptable to write:
-
-```sql
-ALTER TABLE users ADD COLUMN display_name TEXT;
-```
-
-On the second run, SQLite throws a duplicate-column error. The SQL migration runner catches SQL file errors, rolls back that file, prints a warning, and continues. That pattern is already part of this repo's migration style.
-
-### JS Migrations
-
-JS migrations export `run(database)`:
+Name the file after the last one in the folder, and wrap the work in `runStep` so it runs once, inside a transaction:
 
 ```js
-module.exports = {
-    async run(database) {
-        // migration work
-    },
-};
+const { addMissingColumns, runStep } = require("./00_helpers");
+
+/**
+ * Adds users.display_name.
+ *
+ * @param {import("sqlite3").Database} database
+ * @returns {Promise<void>}
+ */
+async function runMigration(database) {
+    await runStep(database, "06_add_display_name", async () => {
+        await addMissingColumns(database, "users", [["display_name", "TEXT"]]);
+    });
+}
+
+module.exports = { run: runMigration };
 ```
 
-Preferred pattern: check before changing schema or data.
+If any statement throws, `runStep` rolls the whole step back and the migration stops, so nothing is half-applied.
 
-```js
-const { dbGetAll, dbRun } = require("@modules/database");
-
-module.exports = {
-    async run(database) {
-        const columns = await dbGetAll("PRAGMA table_info(users)", [], database);
-        const hasDisplayName = columns.some((column) => column.name === "display_name");
-
-        if (!hasDisplayName) {
-            await dbRun("ALTER TABLE users ADD COLUMN display_name TEXT", [], database);
-        }
-    },
-};
-```
-
-For destructive one-time transformations, check whether the old shape still exists. If it does not, throw:
-
-```js
-throw new Error("ALREADY_DONE");
-```
-
-`database/migrate.js` treats exactly `"ALREADY_DONE"` as a graceful skip for JS migrations.
+Still check the current shape before changing it (`columns`, `tableExists`, `addMissingColumns`): a database may come from `init.sql`, from v2, or from the old chain. To rebuild a table, use `rebuild` from `00_helpers.js`.
 
 ## Schema Change Checklist
 
 When changing schema or persisted data:
 
-1. Add a new migration file. Do not edit history.
-2. Make the migration idempotent.
+1. Add a new migration file in `database/migrations-v2/`. Do not edit existing ones.
+2. Wrap it in `runStep` and make it work for every database shape.
 3. Update service queries.
 4. Update `modules/test-helpers/test-schema.sql`.
-5. Add or update tests.
+5. Add or update tests, including `database/tests/migrations.spec.js` if the change moves data.
 6. Run the relevant tests.
 7. Run `npm run migrate` on a local database to verify the migration path.
 
