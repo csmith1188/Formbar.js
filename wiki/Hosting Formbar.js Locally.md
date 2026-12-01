@@ -432,7 +432,7 @@ npm run lint
 5. **Stores**: Add runtime/cache state in `stores/` when persistent DB storage is not appropriate
 
 #### Database Changes
-1. Create migration files in `database/migrations/`
+1. Create migration files in `database/migrations-v2/`
 2. Update schema in `database/init.sql`
 3. Test migrations with `npm run migrate`
 
