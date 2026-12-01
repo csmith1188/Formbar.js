@@ -24,14 +24,9 @@ async function runMigration(database) {
          CREATE INDEX IF NOT EXISTS idx_oauth_grants_app ON oauth_grants (app_id);
          CREATE INDEX IF NOT EXISTS idx_user_tokens_user_purpose ON user_tokens (user_id, purpose);
          CREATE INDEX IF NOT EXISTS idx_user_tokens_purpose_hash ON user_tokens (purpose, token_hash);
-         CREATE INDEX IF NOT EXISTS idx_user_tokens_expires ON user_tokens (expires_at);
-         CREATE INDEX IF NOT EXISTS idx_transactions_from_account_date ON transactions (from_type, from_id, date DESC);
-         CREATE INDEX IF NOT EXISTS idx_transactions_to_account_date ON transactions (to_type, to_id, date DESC);
-         CREATE INDEX IF NOT EXISTS idx_trades_from_user ON trades (from_user);
-         CREATE INDEX IF NOT EXISTS idx_trades_to_user ON trades (to_user);
-         CREATE INDEX IF NOT EXISTS idx_trades_status ON trades (status)`
+         CREATE INDEX IF NOT EXISTS idx_user_tokens_expires ON user_tokens (expires_at)`
     );
-    const required = ["users", "roles", "class_roles", "user_roles", "poll_history", "poll_answers", "transactions", "refresh_tokens"];
+    const required = ["users", "roles", "class_roles", "user_roles", "poll_history", "poll_answers", "exchanges", "refresh_tokens"];
     const rows = await all(
         database,
         `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${required.map(() => "?").join(",")})`,

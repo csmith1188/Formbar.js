@@ -204,34 +204,6 @@ CREATE TABLE IF NOT EXISTS "temp_user_creation_data" (
     "secret" TEXT UNIQUE
 );
 
-CREATE TABLE IF NOT EXISTS "trades" (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    from_user INTEGER NOT NULL,
-    to_user INTEGER NOT NULL,
-    from_source_type TEXT NOT NULL DEFAULT 'inventory' CHECK (from_source_type IN ('inventory', 'pool')),
-    from_pool_id INTEGER,
-    to_source_type TEXT NOT NULL DEFAULT 'inventory' CHECK (to_source_type IN ('inventory', 'pool')),
-    to_pool_id INTEGER,
-    offered_items TEXT,
-    requested_items TEXT,
-    offered_digipogs INTEGER,
-    requested_digipogs INTEGER,
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'completed', 'rejected', 'canceled', 'failed')),
-    failure_reason TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS "transactions" (
-    "from_id" INTEGER NOT NULL,
-    "to_id" INTEGER NOT NULL,
-    "from_type" TEXT NOT NULL,
-    "to_type" TEXT NOT NULL,
-    "amount" INTEGER NOT NULL,
-    "reason" TEXT NOT NULL DEFAULT 'None',
-    "date" TEXT NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS "user_roles" (
     "userId" INTEGER NOT NULL,
     "roleId" INTEGER NOT NULL,
@@ -273,6 +245,11 @@ CREATE INDEX IF NOT EXISTS "idx_classusers_class_student" ON "classusers" ("clas
 CREATE INDEX IF NOT EXISTS "idx_classusers_student_class" ON "classusers" ("studentId", "classId");
 CREATE INDEX IF NOT EXISTS "idx_custom_polls_owner" ON "custom_polls" ("owner");
 CREATE UNIQUE INDEX IF NOT EXISTS "idx_display_name_unique" ON "users" ("displayName");
+CREATE INDEX IF NOT EXISTS "idx_exchanges_from_account" ON "exchanges" ("from_type", "from_id");
+CREATE INDEX IF NOT EXISTS "idx_exchanges_from_user_status" ON "exchanges" ("from_user_id", "status");
+CREATE INDEX IF NOT EXISTS "idx_exchanges_status" ON "exchanges" ("status");
+CREATE INDEX IF NOT EXISTS "idx_exchanges_to_account" ON "exchanges" ("to_type", "to_id");
+CREATE INDEX IF NOT EXISTS "idx_exchanges_to_user_status" ON "exchanges" ("to_user_id", "status");
 CREATE INDEX IF NOT EXISTS "idx_links_class_id" ON "links" ("classId");
 CREATE INDEX IF NOT EXISTS "idx_notifications_user_id" ON "notifications" ("user_id");
 CREATE INDEX IF NOT EXISTS "idx_notifications_user_read" ON "notifications" ("user_id", "is_read");
@@ -281,13 +258,6 @@ CREATE INDEX IF NOT EXISTS "idx_oauth_grants_user_app" ON "oauth_grants" ("user_
 CREATE UNIQUE INDEX IF NOT EXISTS "idx_refresh_token_hash_unique" ON "refresh_tokens" ("token_hash");
 CREATE INDEX IF NOT EXISTS "idx_refresh_tokens_type" ON "refresh_tokens" ("token_type");
 CREATE INDEX IF NOT EXISTS "idx_refresh_tokens_user_type" ON "refresh_tokens" ("user_id", "token_type");
-CREATE INDEX IF NOT EXISTS "idx_trades_from_user" ON "trades" ("from_user");
-CREATE INDEX IF NOT EXISTS "idx_trades_from_user_status" ON "trades" ("from_user", "status");
-CREATE INDEX IF NOT EXISTS "idx_trades_status" ON "trades" ("status");
-CREATE INDEX IF NOT EXISTS "idx_trades_to_user" ON "trades" ("to_user");
-CREATE INDEX IF NOT EXISTS "idx_trades_to_user_status" ON "trades" ("to_user", "status");
-CREATE INDEX IF NOT EXISTS "idx_transactions_from_account_date" ON "transactions" ("from_type", "from_id", "date" DESC);
-CREATE INDEX IF NOT EXISTS "idx_transactions_to_account_date" ON "transactions" ("to_type", "to_id", "date" DESC);
 CREATE INDEX IF NOT EXISTS "idx_user_roles_class_user" ON "user_roles" ("classId", "userId");
 CREATE INDEX IF NOT EXISTS "idx_user_roles_role_class" ON "user_roles" ("roleId", "classId");
 CREATE UNIQUE INDEX IF NOT EXISTS "idx_user_roles_unique" ON "user_roles" ("userId", "roleId", COALESCE("classId", -1));
