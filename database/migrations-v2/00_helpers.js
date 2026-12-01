@@ -67,6 +67,21 @@ async function columns(database, table) {
 }
 
 /**
+ * Adds each column the table does not have yet.
+ *
+ * @param {sqlite3.Database} database
+ * @param {string} table
+ * @param {Array<[string, string]>} definitions - [column name, column definition] pairs.
+ * @returns {Promise<void>}
+ */
+async function addMissingColumns(database, table, definitions) {
+    const existing = await columns(database, table);
+    for (const [name, definition] of definitions) {
+        if (!existing.includes(name)) await run(database, `ALTER TABLE "${table}" ADD COLUMN "${name}" ${definition}`);
+    }
+}
+
+/**
  * @param {sqlite3.Database} database
  * @param {string} table
  * @param {string} createSql
@@ -129,4 +144,4 @@ async function runStep(database, name, work, compatibleNames = []) {
     }
 }
 
-module.exports = { all, columns, exec, get, mark, rebuild, run, runStep, tableExists };
+module.exports = { addMissingColumns, all, columns, exec, get, mark, rebuild, run, runStep, tableExists };

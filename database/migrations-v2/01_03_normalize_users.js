@@ -13,6 +13,7 @@ const USER_REFERENCES = [
     ["legacy_permissions", "user_id"],
     ["custom_polls", "owner"],
     ["shared_polls", "userId"],
+    ["refresh_tokens", "user_id"],
     ["transactions", "from"],
     ["transactions", "to"],
     ["transactions", "from_user"],
@@ -165,7 +166,9 @@ async function runMigration(database) {
                 ]);
             }
             if (unrecoverableKeys) {
-                console.warn(`${unrecoverableKeys} user API key(s) were stored as bcrypt hashes and cannot be migrated; those users must regenerate them.`);
+                console.warn(
+                    `${unrecoverableKeys} user API key(s) were stored as bcrypt hashes and cannot be migrated; those users must regenerate them.`
+                );
             }
 
             await rebuild(

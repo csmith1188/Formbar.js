@@ -1,3 +1,4 @@
+const { sha256 } = require("../../modules/crypto");
 const { all, columns, exec, get, rebuild, run, runStep, tableExists } = require("./00_helpers");
 
 // Matches SHARES_PER_POOL in services/digipog-service.js.
@@ -62,6 +63,37 @@ async function assignPoolShares(database) {
 }
 
 /**
+ * Reads existing refresh tokens as [user_id, token_hash, exp, token_type] rows, hashing plaintext v2 tokens.
+ * Rows without a user or token cannot be used to sign in and are skipped.
+ *
+ * @param {import("sqlite3").Database} database
+ * @returns {Promise<unknown[][]>}
+ */
+async function readRefreshTokens(database) {
+    const tokenColumns = await columns(database, "refresh_tokens");
+    const hasHash = tokenColumns.includes("token_hash");
+    const hasPlaintext = tokenColumns.includes("refresh_token");
+    if (!hasHash && !hasPlaintext) return [];
+
+    const rows = await all(
+        database,
+        `SELECT user_id, exp,
+                ${tokenColumns.includes("token_type") ? "token_type" : "NULL AS token_type"},
+                ${hasHash ? "token_hash" : "NULL AS token_hash"},
+                ${hasPlaintext ? "refresh_token" : "NULL AS refresh_token"}
+         FROM refresh_tokens`
+    );
+    return rows
+        .map((row) => [
+            row.user_id,
+            row.token_hash || (row.refresh_token ? sha256(String(row.refresh_token)) : null),
+            row.exp,
+            row.token_type || "auth",
+        ])
+        .filter(([userId, tokenHash, exp]) => userId != null && tokenHash && exp != null);
+}
+
+/**
  * Adds v3 feature tables and converts pool/token storage.
  *
  * @param {import("sqlite3").Database} database
@@ -87,7 +119,9 @@ async function runMigration(database) {
 
         if (await tableExists(database, "digipog_pools")) {
             const poolColumns = await columns(database, "digipog_pools");
-            if (!poolColumns.includes("share_item") || !poolColumns.includes("pin")) {
+            // The old migration chain added pin without a type, so rebuild for that as well.
+            const pinColumn = (await all(database, 'PRAGMA table_info("digipog_pools")')).find((column) => column.name === "pin");
+            if (!poolColumns.includes("share_item") || String(pinColumn?.type).toUpperCase() !== "TEXT") {
                 await rebuild(
                     database,
                     "digipog_pools",
@@ -100,17 +134,22 @@ async function runMigration(database) {
         }
         await assignPoolShares(database);
 
-        // Refresh tokens are now stored hashed and the plaintext ones cannot be kept, so every user is signed out.
+        // Refresh tokens are stored as SHA-256 hashes (see auth-service), so plaintext tokens are hashed rather than dropped.
+        const tokens = (await tableExists(database, "refresh_tokens")) ? await readRefreshTokens(database) : [];
         // Drop the old table and its indexes first so the index names are free for the new table.
         await exec(
             database,
             `DROP TABLE IF EXISTS refresh_tokens;
+             DROP INDEX IF EXISTS idx_refresh_token_hash_unique;
              DROP INDEX IF EXISTS idx_refresh_tokens_type;
              DROP INDEX IF EXISTS idx_refresh_tokens_user_type;
              CREATE TABLE refresh_tokens (user_id INTEGER NOT NULL, token_hash TEXT NOT NULL UNIQUE, exp INTEGER NOT NULL, token_type TEXT NOT NULL DEFAULT 'auth');
              CREATE INDEX idx_refresh_tokens_type ON refresh_tokens (token_type);
              CREATE INDEX idx_refresh_tokens_user_type ON refresh_tokens (user_id, token_type)`
         );
+        for (const token of tokens) {
+            await run(database, "INSERT OR IGNORE INTO refresh_tokens (user_id, token_hash, exp, token_type) VALUES (?, ?, ?, ?)", token);
+        }
     });
 }
 

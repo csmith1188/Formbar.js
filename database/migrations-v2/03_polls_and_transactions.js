@@ -1,4 +1,16 @@
-const { all, columns, rebuild, runStep, tableExists } = require("./00_helpers");
+const { addMissingColumns, all, columns, rebuild, runStep, tableExists } = require("./00_helpers");
+
+/**
+ * poll_history columns added by the old migration chain or by v3 that a database may still be missing.
+ * @type {Array<[string, string]>}
+ */
+const POLL_HISTORY_COLUMNS = [
+    ["auto_end_timer", "INTEGER"],
+    ["auto_end_threshold", "INTEGER"],
+    ["blind_until_ended", "INTEGER NOT NULL DEFAULT 0 CHECK (blind_until_ended IN (0, 1))"],
+    ["promptMD", "TEXT"],
+    ["promptHTML", "TEXT"],
+];
 
 /**
  * Parses a legacy button response into a list of selected answers.
@@ -34,6 +46,132 @@ function normalizePollResponses(responses) {
         delete normalized.correct;
         return normalized;
     });
+}
+
+/**
+ * Splits the legacy poll_history `data` JSON blob into the v3 columns.
+ *
+ * @param {import("sqlite3").Database} database
+ * @returns {Promise<void>}
+ */
+async function convertLegacyPollHistory(database) {
+    const history = await all(database, "SELECT id, class, data, date FROM poll_history");
+    const historyRows = history.map((row) => {
+        let data = {};
+        try {
+            data = JSON.parse(row.data || "{}");
+        } catch {
+            data = {};
+        }
+        const responses = normalizePollResponses(data.responses);
+        const createdAt = Date.parse(`${row.date || ""}T00:00:00.000Z`);
+        return [
+            row.id,
+            row.class,
+            data.prompt || null,
+            responses.length ? JSON.stringify(responses) : null,
+            data.allowMultipleResponses ? 1 : 0,
+            data.blind ? 1 : 0,
+            data.allowTextResponses ? 1 : 0,
+            Number.isNaN(createdAt) ? 0 : createdAt,
+        ];
+    });
+    await rebuild(
+        database,
+        "poll_history",
+        `CREATE TABLE poll_history__migration (
+            id INTEGER NOT NULL UNIQUE,
+            class INTEGER NOT NULL,
+            prompt TEXT,
+            responses TEXT,
+            allowMultipleResponses INTEGER NOT NULL DEFAULT 0,
+            blind INTEGER NOT NULL DEFAULT 0,
+            allowTextResponses INTEGER NOT NULL DEFAULT 0,
+            createdAt INTEGER NOT NULL,
+            auto_end_timer INTEGER,
+            auto_end_threshold INTEGER,
+            blind_until_ended INTEGER NOT NULL DEFAULT 0 CHECK (blind_until_ended IN (0, 1)),
+            promptMD TEXT,
+            promptHTML TEXT,
+            PRIMARY KEY (id AUTOINCREMENT)
+        )`,
+        "INSERT INTO poll_history__migration (id, class, prompt, responses, allowMultipleResponses, blind, allowTextResponses, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        historyRows
+    );
+}
+
+/**
+ * Converts legacy poll_answers rows (no key, no responseIds) into one v3 row per student and poll.
+ *
+ * @param {import("sqlite3").Database} database
+ * @returns {Promise<void>}
+ */
+async function convertLegacyPollAnswers(database) {
+    const pollsById = new Map();
+    for (const poll of await all(database, "SELECT id, class, responses FROM poll_history")) {
+        let responses = [];
+        try {
+            responses = normalizePollResponses(JSON.parse(poll.responses || "[]"));
+        } catch {
+            responses = [];
+        }
+        pollsById.set(poll.id, { classId: poll.class, responses });
+    }
+
+    // A student can have several rows for one poll; merge them into one row.
+    const answerColumns = await columns(database, "poll_answers");
+    const optional = (column) => (answerColumns.includes(column) ? column : `NULL AS ${column}`);
+    const answers = await all(
+        database,
+        `SELECT pollId, userId, buttonResponse, textResponse, ${optional("classId")}, ${optional("createdAt")}
+         FROM poll_answers ORDER BY rowid`
+    );
+    const merged = new Map();
+    for (const row of answers) {
+        const key = `${row.userId}:${row.pollId}`;
+        if (!merged.has(key)) {
+            merged.set(key, { pollId: row.pollId, userId: row.userId, classId: row.classId, createdAt: row.createdAt, buttons: [], texts: [] });
+        }
+        const entry = merged.get(key);
+        entry.classId ??= row.classId;
+        entry.createdAt ??= row.createdAt;
+        for (const answer of parseButtonAnswers(row.buttonResponse)) {
+            if (!entry.buttons.includes(answer)) entry.buttons.push(answer);
+        }
+        if (row.textResponse && !entry.texts.includes(row.textResponse)) entry.texts.push(row.textResponse);
+    }
+
+    const answerRows = [...merged.values()].map((entry) => {
+        const poll = pollsById.get(entry.pollId);
+        const idsByAnswer = new Map((poll?.responses || []).map((response) => [String(response.answer), response.id]));
+        const responseIds = entry.buttons.filter((answer) => idsByAnswer.has(answer)).map((answer) => idsByAnswer.get(answer));
+        return [
+            entry.pollId,
+            entry.classId ?? poll?.classId ?? 0,
+            entry.userId,
+            JSON.stringify(responseIds),
+            // poll-service always stores button responses as a JSON array.
+            entry.buttons.length ? JSON.stringify(entry.buttons) : null,
+            entry.texts.length ? entry.texts.join("\n") : null,
+            entry.createdAt,
+        ];
+    });
+    await rebuild(
+        database,
+        "poll_answers",
+        `CREATE TABLE poll_answers__migration (
+            pollId INTEGER NOT NULL,
+            classId INTEGER NOT NULL,
+            userId INTEGER NOT NULL,
+            responseIds TEXT,
+            buttonResponse TEXT,
+            textResponse TEXT,
+            createdAt INTEGER,
+            PRIMARY KEY (userId, pollId)
+        )`,
+        "INSERT INTO poll_answers__migration (pollId, classId, userId, responseIds, buttonResponse, textResponse, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        answerRows
+    );
 }
 
 /**
@@ -76,103 +214,10 @@ async function runMigration(database) {
              FROM custom_polls__migration_source`
         );
 
-        const history = await all(database, "SELECT id, class, data, date FROM poll_history");
-        const pollsById = new Map();
-        const historyRows = history.map((row) => {
-            let data = {};
-            try {
-                data = JSON.parse(row.data || "{}");
-            } catch {
-                data = {};
-            }
-            const responses = normalizePollResponses(data.responses);
-            pollsById.set(row.id, { classId: row.class, responses });
-            const createdAt = Date.parse(`${row.date || ""}T00:00:00.000Z`);
-            return [
-                row.id,
-                row.class,
-                data.prompt || null,
-                responses.length ? JSON.stringify(responses) : null,
-                data.allowMultipleResponses ? 1 : 0,
-                data.blind ? 1 : 0,
-                data.allowTextResponses ? 1 : 0,
-                Number.isNaN(createdAt) ? 0 : createdAt,
-            ];
-        });
-        await rebuild(
-            database,
-            "poll_history",
-            `CREATE TABLE poll_history__migration (
-                id INTEGER NOT NULL UNIQUE,
-                class INTEGER NOT NULL,
-                prompt TEXT,
-                responses TEXT,
-                allowMultipleResponses INTEGER NOT NULL DEFAULT 0,
-                blind INTEGER NOT NULL DEFAULT 0,
-                allowTextResponses INTEGER NOT NULL DEFAULT 0,
-                createdAt INTEGER NOT NULL,
-                auto_end_timer INTEGER,
-                auto_end_threshold INTEGER,
-                blind_until_ended INTEGER NOT NULL DEFAULT 0 CHECK (blind_until_ended IN (0, 1)),
-                promptMD TEXT,
-                promptHTML TEXT,
-                PRIMARY KEY (id AUTOINCREMENT)
-            )`,
-            "INSERT INTO poll_history__migration (id, class, prompt, responses, allowMultipleResponses, blind, allowTextResponses, createdAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            historyRows
-        );
-
-        // v2 poll_answers has no key, so a student can have several rows for one poll; merge them into one row.
-        const answerColumns = await columns(database, "poll_answers");
-        const answers = await all(
-            database,
-            `SELECT pollId, userId, buttonResponse, textResponse, ${answerColumns.includes("classId") ? "classId" : "NULL AS classId"}
-             FROM poll_answers ORDER BY rowid`
-        );
-        const merged = new Map();
-        for (const row of answers) {
-            const key = `${row.userId}:${row.pollId}`;
-            if (!merged.has(key)) {
-                merged.set(key, { pollId: row.pollId, userId: row.userId, classId: row.classId, buttons: [], texts: [] });
-            }
-            const entry = merged.get(key);
-            entry.classId ??= row.classId;
-            for (const answer of parseButtonAnswers(row.buttonResponse)) {
-                if (!entry.buttons.includes(answer)) entry.buttons.push(answer);
-            }
-            if (row.textResponse && !entry.texts.includes(row.textResponse)) entry.texts.push(row.textResponse);
-        }
-
-        const answerRows = [...merged.values()].map((entry) => {
-            const poll = pollsById.get(entry.pollId);
-            const idsByAnswer = new Map((poll?.responses || []).map((response) => [String(response.answer), response.id]));
-            const responseIds = entry.buttons.filter((answer) => idsByAnswer.has(answer)).map((answer) => idsByAnswer.get(answer));
-            return [
-                entry.pollId,
-                entry.classId ?? poll?.classId ?? 0,
-                entry.userId,
-                JSON.stringify(responseIds),
-                // poll-service always stores button responses as a JSON array.
-                entry.buttons.length ? JSON.stringify(entry.buttons) : null,
-                entry.texts.length ? entry.texts.join("\n") : null,
-            ];
-        });
-        await rebuild(
-            database,
-            "poll_answers",
-            `CREATE TABLE poll_answers__migration (
-                pollId INTEGER NOT NULL,
-                classId INTEGER NOT NULL,
-                userId INTEGER NOT NULL,
-                responseIds TEXT,
-                buttonResponse TEXT,
-                textResponse TEXT,
-                createdAt INTEGER,
-                PRIMARY KEY (userId, pollId)
-            )`,
-            "INSERT INTO poll_answers__migration (pollId, classId, userId, responseIds, buttonResponse, textResponse) VALUES (?, ?, ?, ?, ?, ?)",
-            answerRows
-        );
+        // Databases built by the old migration chain already have the v3 poll layout; keep their rows as they are.
+        if ((await columns(database, "poll_history")).includes("data")) await convertLegacyPollHistory(database);
+        await addMissingColumns(database, "poll_history", POLL_HISTORY_COLUMNS);
+        if (!(await columns(database, "poll_answers")).includes("responseIds")) await convertLegacyPollAnswers(database);
 
         // Transactions are normalized here and moved into exchanges by 05_00_consolidate_exchanges.
         // Skip databases that already moved them, or that already use the account-based columns.

@@ -42,7 +42,7 @@ async function initializeDatabase() {
 
     // Set flag to skip backup during init, then run the migrations
     process.env.SKIP_BACKUP = "true";
-    require("./migrate.js");
+    await require("./migrate.js").migrate();
 }
 
 function runStatement(database, sql, params = []) {

@@ -2,10 +2,11 @@
 
 ## Repository Rules
 
-- Do not modify `database/init.sql`.
-- Do not edit existing migration files.
+- Do not modify `database/init.sql`; it is the v3 baseline schema for new databases.
+- Do not edit existing migration files in `database/migrations-v2/`.
 - If schema or data behavior must change, add a new migration instead.
-- Keep migration filenames in sequence with the existing migration history.
+- Name new migrations after the last file in `database/migrations-v2/` (for example `06_add_widget_table.js`), wrap the change in `runStep` from `00_helpers.js`, and make it safe for both fresh and migrated databases.
+- Keep `database/tests/migrations.spec.js` passing; it checks that fresh and migrated databases end with the same schema.
 - Do not perform broad rewrites, large refactors, or destructive file operations unless explicitly requested.
 
 ## Testing Rules
