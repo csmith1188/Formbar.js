@@ -70,7 +70,7 @@ function ensureAnonymousClientId(req, res) {
     }
 
     const clientId = crypto.randomBytes(16).toString("hex");
-    if (typeof res.setHeader === "function") {
+    if (typeof res?.setHeader === "function") {
         res.setHeader("X-Anonymous-Client-Id", clientId);
         res.setHeader("Access-Control-Expose-Headers", "X-Anonymous-Client-Id");
     }
@@ -114,10 +114,12 @@ async function getApiKeyRateLimitKey(apiKeyValue) {
 }
 
 /**
- * Resolve the request limiter key by account first, then by IP fallback.
+ * Resolve the request limiter key by account first, then by anonymous client id.
+ * An IP address is never used as a key, because every client behind the same router or reverse proxy
+ * shares one and a single noisy client would otherwise use up the budget for all of them.
  *
  * @param {import("express").Request} req - Express request.
- * @param {import("express").Response} [res] - Express response used for anonymous headers.
+ * @param {import("express").Response} [res] - Express response used to hand out a new anonymous client id.
  * @returns {Promise<string>}
  */
 async function getRequestRateLimitKey(req, res) {
@@ -141,17 +143,13 @@ async function getRequestRateLimitKey(req, res) {
         return apiRateLimitKey;
     }
 
-    if (res) {
-        const anonymousRateLimitKey = `anonymous:${ensureAnonymousClientId(req, res)}`;
-        return anonymousRateLimitKey;
-    }
-
-    const ipRateLimitKey = `ip:${normalizeIpAddress(req.ip)}`;
-    return ipRateLimitKey;
+    return `anonymous:${ensureAnonymousClientId(req, res)}`;
 }
 
 /**
- * Resolve the socket limiter key by account first, then by IP fallback.
+ * Resolve the socket limiter key by account first, then by connection.
+ * A socket that has not authenticated yet is limited on its own instead of by IP address. Behind a reverse
+ * proxy every client has the proxy's address, so an IP key would make all of them share one budget.
  *
  * @param {import("socket.io").Socket} socket - Socket connection.
  * @returns {string}
@@ -167,8 +165,7 @@ function getSocketRateLimitKey(socket) {
         return authorizationRateLimitKey;
     }
 
-    const socketIpAddress = socket.handshake?.address || socket.request?.socket?.remoteAddress;
-    return `ip:${normalizeIpAddress(socketIpAddress)}`;
+    return `socket:${socket.id}`;
 }
 
 /**

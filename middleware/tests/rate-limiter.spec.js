@@ -43,6 +43,7 @@ function buildResponse() {
 
 function buildSocket(overrides = {}) {
     const socket = {
+        id: "socket-a",
         request: {
             session: {},
             headers: {},
@@ -113,10 +114,21 @@ describe("getRequestRateLimitKey()", () => {
         expect(key).toBe("account:789");
     });
 
-    it("falls back to the request IP", async () => {
-        const key = await getRequestRateLimitKey(buildRequest({ ip: "::ffff:127.0.0.1" }));
+    it("falls back to an anonymous client id instead of the request IP", async () => {
+        const response = buildResponse();
 
-        expect(key).toBe("ip:127.0.0.1");
+        const key = await getRequestRateLimitKey(buildRequest({ ip: "::ffff:192.0.2.20" }), response);
+
+        expect(key).toMatch(/^anonymous:[a-f0-9]{32}$/);
+        expect(key).toBe(`anonymous:${response.getHeader("X-Anonymous-Client-Id")}`);
+        expect(await getRequestRateLimitKey(buildRequest({ ip: "192.0.2.20" }))).toMatch(/^anonymous:[a-f0-9]{32}$/);
+    });
+
+    it("gives different anonymous clients on the same IP different keys", async () => {
+        const firstKey = await getRequestRateLimitKey(buildRequest({ ip: "192.0.2.20" }), buildResponse());
+        const secondKey = await getRequestRateLimitKey(buildRequest({ ip: "192.0.2.20" }), buildResponse());
+
+        expect(firstKey).not.toBe(secondKey);
     });
 });
 
@@ -152,19 +164,14 @@ describe("getSocketRateLimitKey()", () => {
         expect(key).toBe("account:654");
     });
 
-    it("falls back to the socket IP", () => {
-        const key = getSocketRateLimitKey(
-            buildSocket({
-                request: {
-                    session: {},
-                    headers: {},
-                    socket: { remoteAddress: "::ffff:127.0.0.1" },
-                },
-                handshake: {},
-            })
-        );
+    it("falls back to the connection instead of the socket IP", () => {
+        const request = { session: {}, headers: {}, socket: { remoteAddress: "::ffff:10.0.0.5" } };
 
-        expect(key).toBe("ip:127.0.0.1");
+        const firstKey = getSocketRateLimitKey(buildSocket({ id: "socket-a", request, handshake: { address: "10.0.0.5" } }));
+        const secondKey = getSocketRateLimitKey(buildSocket({ id: "socket-b", request, handshake: { address: "10.0.0.5" } }));
+
+        expect(firstKey).toBe("socket:socket-a");
+        expect(secondKey).toBe("socket:socket-b");
     });
 });
 
@@ -223,6 +230,61 @@ describe("createRateLimiter()", () => {
         expect(err).toBeInstanceOf(RateLimitError);
         expect(err.statusCode).toBe(429);
         expect(err.message).toBe("Too many requests, please try again later.");
+    });
+
+    it("does not let one anonymous HTTP client use up the budget of another client on the same IP", async () => {
+        const rateLimiter = createRateLimiter({ basePoints: 1, durationSeconds: 60, rateLimitMultiplier: 1 });
+        const noisyClient = buildRequest({ ip: "192.0.2.30", headers: { "x-anonymous-client-id": "a".repeat(32) } });
+        const quietClient = buildRequest({ ip: "192.0.2.30", headers: { "x-anonymous-client-id": "b".repeat(32) } });
+        const noisyNext = jest.fn();
+        const quietNext = jest.fn();
+
+        await rateLimiter.httpMiddleware(noisyClient, buildResponse(), noisyNext);
+        await rateLimiter.httpMiddleware(noisyClient, buildResponse(), noisyNext);
+        await rateLimiter.httpMiddleware(quietClient, buildResponse(), quietNext);
+
+        expect(noisyNext.mock.calls[0]).toEqual([]);
+        expect(noisyNext.mock.calls[1][0]).toBeInstanceOf(RateLimitError);
+        expect(quietNext.mock.calls[0]).toEqual([]);
+    });
+
+    it("does not let one unauthenticated socket use up the budget of other sockets on the same IP", async () => {
+        const rateLimiter = createRateLimiter({ basePoints: 1, durationSeconds: 60, rateLimitMultiplier: 1 });
+        const noisySocket = buildSocket({ id: "noisy-socket" });
+        const quietSocket = buildSocket({ id: "quiet-socket" });
+
+        rateLimiter.socketMiddleware(noisySocket, jest.fn());
+        rateLimiter.socketMiddleware(quietSocket, jest.fn());
+
+        await noisySocket.rateLimitHandler(["click"], jest.fn());
+        await noisySocket.rateLimitHandler(["click"], jest.fn());
+
+        const quietNext = jest.fn();
+        await quietSocket.rateLimitHandler(["click"], quietNext);
+
+        expect(noisySocket.emit).toHaveBeenCalledWith("message", expect.objectContaining({ event: "click" }));
+        expect(quietNext).toHaveBeenCalledTimes(1);
+        expect(quietSocket.emit).not.toHaveBeenCalled();
+    });
+
+    it("does not let one signed-in socket use up the budget of another account on the same IP", async () => {
+        const rateLimiter = createRateLimiter({ basePoints: 1, durationSeconds: 60, rateLimitMultiplier: 1 });
+        const request = (userId) => ({ session: { userId }, headers: {}, socket: { remoteAddress: "10.0.0.5" } });
+        const noisySocket = buildSocket({ id: "noisy-socket", request: request(1) });
+        const quietSocket = buildSocket({ id: "quiet-socket", request: request(2) });
+
+        rateLimiter.socketMiddleware(noisySocket, jest.fn());
+        rateLimiter.socketMiddleware(quietSocket, jest.fn());
+
+        await noisySocket.rateLimitHandler(["click"], jest.fn());
+        await noisySocket.rateLimitHandler(["click"], jest.fn());
+
+        const quietNext = jest.fn();
+        await quietSocket.rateLimitHandler(["click"], quietNext);
+
+        expect(noisySocket.emit).toHaveBeenCalledTimes(1);
+        expect(quietNext).toHaveBeenCalledTimes(1);
+        expect(quietSocket.emit).not.toHaveBeenCalled();
     });
 
     it("emits a message event when the socket budget is exhausted", async () => {

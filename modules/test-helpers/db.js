@@ -101,6 +101,7 @@ const CLEARABLE_TABLES = [
     "inventory",
     "item_registry",
     "trades",
+    "exchanges",
     "apps",
     "app_redirect_uris",
     "oauth_grants",
