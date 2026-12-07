@@ -11,6 +11,8 @@ jest.mock("@services/auth-service", () => ({
     verifyToken: jest.fn(),
 }));
 
+const express = require("express");
+const request = require("supertest");
 const RateLimitError = require("@errors/rate-limit-error");
 const AppError = require("@errors/app-error");
 const { resolveAPIKey } = require("@services/api-key-service");
@@ -309,5 +311,100 @@ describe("createRateLimiter()", () => {
                 event: "rate-limit",
             })
         );
+    });
+});
+
+describe("createRateLimiter() on routes called without the anonymous header", () => {
+    /**
+     * Build an app where every request that passes the limiter gets a 200.
+     *
+     * @returns {import("express").Express}
+     */
+    function buildApp() {
+        const app = express();
+        app.set("trust proxy", 1);
+        app.use(createRateLimiter({ basePoints: 1, durationSeconds: 60, rateLimitMultiplier: 1 }).httpMiddleware);
+        app.use((req, res) => res.sendStatus(200));
+        app.use((err, req, res, next) => res.sendStatus(err.statusCode));
+        return app;
+    }
+
+    /**
+     * Send a request from a non-localhost address and return the response status.
+     *
+     * @param {import("express").Express} app - App under test.
+     * @param {string} method - HTTP method.
+     * @param {string} path - Request path.
+     * @param {{ip?: string, clientId?: string}} [options] - Client address and anonymous client id.
+     * @returns {Promise<number>}
+     */
+    async function statusOf(app, method, path, { ip = "192.0.2.40", clientId } = {}) {
+        const pending = request(app)[method.toLowerCase()](path).set("X-Forwarded-For", ip);
+        if (clientId) {
+            pending.set("X-Anonymous-Client-Id", clientId);
+        }
+
+        return (await pending).status;
+    }
+
+    it.each([
+        ["GET", "/api/v1/auth/oidc/providers"],
+        ["GET", "/api/v1/auth/oidc/google?origin=https%3A%2F%2Fformbar.example"],
+        ["GET", "/api/v1/auth/oidc/microsoft/callback?code=abc&state=def"],
+        ["GET", "/api/v1/certs"],
+        ["GET", "/api/certs/"],
+        ["GET", "/API/V1/Certs"],
+        ["POST", "/api/v1/oauth/token"],
+        ["POST", "/api/v1/oauth/revoke"],
+        ["GET", "/api/v1/user/verify/email?code=abc"],
+        ["PATCH", "/api/v1/user/pin/reset"],
+    ])("lets %s %s through", async (method, path) => {
+        expect(await statusOf(buildApp(), method, path)).toBe(200);
+    });
+
+    it.each([
+        ["GET", "/api/v1/config"],
+        ["POST", "/api/v1/auth/login"],
+        ["POST", "/api/v1/certs"],
+        ["GET", "/api/v1/certs/extra"],
+        ["GET", "/api/v1/auth/oidc/google/callback/extra"],
+        ["PATCH", "/api/v1/user/5/pin"],
+    ])("still requires the header for %s %s", async (method, path) => {
+        expect(await statusOf(buildApp(), method, path)).toBe(428);
+    });
+
+    it("limits each route per IP to ten times a single client's budget", async () => {
+        const app = buildApp();
+
+        for (let attempt = 0; attempt < 10; attempt++) {
+            expect(await statusOf(app, "GET", "/api/v1/certs")).toBe(200);
+        }
+
+        expect(await statusOf(app, "GET", "/api/v1/certs")).toBe(429);
+        expect(await statusOf(app, "GET", "/api/certs")).toBe(429);
+    });
+
+    it("does not let an exhausted route lock its IP out of anything else", async () => {
+        const app = buildApp();
+        const clientId = "c".repeat(32);
+
+        for (let attempt = 0; attempt < 11; attempt++) {
+            await statusOf(app, "GET", "/api/v1/certs");
+        }
+
+        expect(await statusOf(app, "POST", "/api/v1/oauth/token")).toBe(200);
+        expect(await statusOf(app, "GET", "/api/v1/certs", { clientId })).toBe(200);
+        expect(await statusOf(app, "GET", "/api/v1/certs", { ip: "192.0.2.41" })).toBe(200);
+        expect(await statusOf(app, "GET", "/api/v1/certs", { clientId })).toBe(429);
+    });
+
+    it("shares one budget between all values of a route parameter", async () => {
+        const app = buildApp();
+
+        for (let attempt = 0; attempt < 10; attempt++) {
+            await statusOf(app, "GET", `/api/v1/auth/oidc/provider-${attempt}`);
+        }
+
+        expect(await statusOf(app, "GET", "/api/v1/auth/oidc/another")).toBe(429);
     });
 });
