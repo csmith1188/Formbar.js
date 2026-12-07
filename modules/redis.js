@@ -46,7 +46,7 @@ async function redisSet(key, value, property = null) {
                 return false
             }) // Break if there is an error
     } else {
-        await redisClient.json.set(key, value)
+        await redisClient.json.set(key, '$', value)
             .catch((err) => {
                 console.error('Redis error:', err)
                 return false
