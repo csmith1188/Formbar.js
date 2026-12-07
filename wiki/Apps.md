@@ -1,0 +1,2 @@
+# Apps
+Starting with Formbar 3.0, you can register third-party apps that can authenticate with Formbar OAuth. Registering an app gives you an app id, an API key, and an API secret, which is only shown once. Apps can be registered only through the API endpoint `/api/v1/apps/register`. More information about apps is available in the swagger docs (`https://formbarapi.yorktechapps.com/docs`). App information can be retrieved from `/api/v1/apps/{id}`.
