@@ -154,7 +154,10 @@ describe("GET /api/v1/user/:id", () => {
         expect(res.body.success).toBe(true);
         expect(res.body.data).toMatchObject({
             id: user.id,
+            email: user.email,
             displayName: user.displayName,
+            hasPin: false,
+            hasPassword: true,
         });
     });
 
@@ -170,22 +173,64 @@ describe("GET /api/v1/user/:id", () => {
         expect(res.body.success).toBe(true);
     });
 
-    it("returns 403 when a non-manager requests another user id that does not belong to them", async () => {
+    it("returns 404 when a non-manager requests a user that does not exist", async () => {
         const { tokens } = await seedStudent();
         const res = await request(app).get("/api/v1/user/99999").set("Authorization", `Bearer ${tokens.accessToken}`);
 
-        expect(res.status).toBe(403);
+        expect(res.status).toBe(404);
         expect(res.body.success).toBe(false);
     });
 
-    it("returns 403 for authenticated users viewing other profiles without manager scope", async () => {
+    it("lets regular users view another user's profile without private fields", async () => {
         const { tokens: viewerTokens } = await seedStudent();
         const { user: targetUser } = await seedSecondStudent();
 
         const res = await request(app).get(`/api/v1/user/${targetUser.id}`).set("Authorization", `Bearer ${viewerTokens.accessToken}`);
 
+        expect(res.status).toBe(200);
+        expect(res.body.success).toBe(true);
+        expect(res.body.data).toMatchObject({
+            id: targetUser.id,
+            displayName: targetUser.displayName,
+            digipogs: targetUser.digipogs,
+        });
+        expect(res.body.data).not.toHaveProperty("email");
+        expect(res.body.data).not.toHaveProperty("hasPin");
+        expect(res.body.data).not.toHaveProperty("hasPassword");
+    });
+
+    it("keeps guests limited to their own profile", async () => {
+        const { user: targetUser } = await seedSecondStudent();
+        const guestUser = {
+            id: 1000000001,
+            email: "guest_1@guest.local",
+            displayName: "Guest One",
+            digipogs: 0,
+            API: null,
+            permissions: 1,
+            isGuest: true,
+        };
+        classStateStore.setUser(guestUser.email, createStudentFromUserData(guestUser, { isGuest: true }));
+        const { accessToken } = loginAsGuest(guestUser);
+
+        const res = await request(app).get(`/api/v1/user/${targetUser.id}`).set("Authorization", `Bearer ${accessToken}`);
+
         expect(res.status).toBe(403);
         expect(res.body.success).toBe(false);
+    });
+
+    it("keeps OAuth app tokens limited to the authorizing user's profile", async () => {
+        const { user: owner } = await seedStudent();
+        const { user: otherUser } = await seedSecondStudent();
+        const accessToken = signOAuthAccessToken(owner, ["app.profile.read"]);
+
+        const ownProfile = await request(app).get(`/api/v1/user/${owner.id}`).set("Authorization", `Bearer ${accessToken}`);
+        const otherProfile = await request(app).get(`/api/v1/user/${otherUser.id}`).set("Authorization", `Bearer ${accessToken}`);
+
+        expect(ownProfile.status).toBe(200);
+        expect(ownProfile.body.data.id).toBe(owner.id);
+        expect(otherProfile.status).toBe(403);
+        expect(otherProfile.body.success).toBe(false);
     });
 
     it("allows managers to view other users", async () => {

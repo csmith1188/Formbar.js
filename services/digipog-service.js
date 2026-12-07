@@ -309,15 +309,20 @@ function poolTopHolderCheck(req) {
  * @returns {Promise<Array<number>>} Pool IDs where the user is a top holder.
  */
 async function getTopHoldingPoolsForUser(userId) {
-    const pools = await getPoolsForUser(userId);
+    // Same rule as isPoolUserTopHolder: the user owns a stack of the pool's share item as large as the largest stack of it
+    const pools = await dbGetAll(
+        `SELECT p.id AS pool_id
+         FROM digipog_pools p
+         WHERE EXISTS (
+             SELECT 1 FROM inventory i
+             WHERE i.user_id = ? AND i.item_id = p.share_item
+               AND i.quantity = (SELECT MAX(quantity) FROM inventory WHERE item_id = p.share_item)
+         )
+         ORDER BY p.id`,
+        [userId]
+    );
 
-    let topHoldingPools = [];
-    for (const { pool_id } of pools) {
-        if (await isPoolUserTopHolder(pool_id, userId))
-            topHoldingPools.push(pool_id);
-    }
-
-    return topHoldingPools;
+    return pools.map(({ pool_id }) => pool_id);
 }
 
 /**
