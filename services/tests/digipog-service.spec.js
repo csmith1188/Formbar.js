@@ -408,6 +408,9 @@ describe("payoutPool()", () => {
         expect(txns[0].to_user_id).toBe(owner.id);
         expect(JSON.parse(txns[0].offer)["0"]).toBe(50);
         expect(txns[0].reason).toBe("Pool Payout");
+        // Same date format as every other exchange, so payouts sort and display with the rest
+        expect(new Date(txns[0].created_at).toISOString()).toBe(txns[0].created_at);
+        expect(txns[0].updated_at).toBe(txns[0].created_at);
     });
 
     it("floors per-member amount for uneven splits", async () => {

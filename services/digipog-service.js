@@ -467,6 +467,7 @@ async function payoutPool({ actingUserId, poolId, amount, payoutType, pin }) {
     const payoutAmount = (payoutType === "percent" ? pool.amount * (amount / 100) : amount);
     const shareholders = await dbGetAll("SELECT * FROM inventory WHERE item_id = ?", [pool.share_item]);
     const { totalShares } = await dbGet("SELECT SUM(quantity) AS totalShares FROM inventory WHERE item_id = ?", [pool.share_item]);
+    const now = new Date().toISOString();
 
     // Payout each member
     try {
@@ -487,8 +488,8 @@ async function payoutPool({ actingUserId, poolId, amount, payoutType, pin }) {
                 JSON.stringify({}),
                 "Pool Payout",
                 "completed",
-                Date.now(),
-                Date.now(),
+                now,
+                now,
             ]);
         }
 
