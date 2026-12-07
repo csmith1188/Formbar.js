@@ -30,11 +30,11 @@ async function initRedis() {
 }
 
 /**
- * Set a key-value pair with redis. The value is set in the JSON syntax.
+ * Sets a string value in redis, or a hash field when a property is provided.
  * @param {string} key - Name of the key you are setting
- * @param {*} value - Value that is set
- * @param {string} [property] - (Optional) Specifies the property of the key to set the value to.
- * @returns {boolean} - Returns the function's success.
+ * @param {string} value - String value to store
+ * @param {string} [property] - Optional hash field to set
+ * @returns {Promise<boolean|undefined>} Whether the value was set, or undefined when Redis is unavailable
  */
 async function redisSet(key, value, property = null) {
     if (!config.redisEnabled || !redisClient || !redisClient.isReady) return undefined // Break if redis is disabled, null, or not ready
@@ -46,7 +46,7 @@ async function redisSet(key, value, property = null) {
                 return false
             }) // Break if there is an error
     } else {
-        await redisClient.json.set(key, '$', value)
+        await redisClient.set(key, value)
             .catch((err) => {
                 console.error('Redis error:', err)
                 return false
@@ -54,6 +54,20 @@ async function redisSet(key, value, property = null) {
     }
 
     return true // All good :)
+}
+
+/**
+ * Sets a JSON value in redis.
+ * @param {string} key - Name of the key you are setting
+ * @param {*} value - JSON-compatible value to store
+ * @param {string} [path='$'] - JSONPath of the value to set
+ * @returns {Promise<boolean|undefined>} Whether the value was set, or undefined when Redis is unavailable
+ */
+async function redisJsonSet(key, value, path = '$') {
+    if (!config.redisEnabled || !redisClient || !redisClient.isReady) return undefined
+
+    await redisClient.json.set(key, path, value)
+    return true
 }
 
 /**
@@ -76,12 +90,27 @@ async function redisGet(key, property = null) {
 
     else value = await redisClient.get(key)
 
-    return JSON.parse(value)
+    return value
+}
+
+/**
+ * Gets a JSON value from redis.
+ * @param {string} key - The key for the value you are trying to get
+ * @param {string} [path] - Optional JSONPath to retrieve from the value
+ * @returns {Promise<*|undefined>} The JSON value, or undefined when Redis is unavailable
+ */
+async function redisJsonGet(key, path = null) {
+    if (!config.redisEnabled || !redisClient || !redisClient.isReady) return undefined
+
+    if (path) return redisClient.json.get(key, { path })
+    return redisClient.json.get(key)
 }
 
 module.exports = {
     redisClient,
     initRedis,
     redisSet,
-    redisGet
+    redisGet,
+    redisJsonSet,
+    redisJsonGet
 }
