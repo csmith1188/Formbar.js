@@ -9,6 +9,22 @@ const RATE_LIMIT_DURATION_SECONDS = 15 * 60;
 const RATE_LIMIT_MESSAGE = "Too many requests, please try again later.";
 const ANONYMOUS_CLIENT_HEADER = "x-anonymous-client-id";
 
+// Routes whose callers cannot or do not send the anonymous client header: browser redirects, emailed links,
+// third-party servers and the web client's PIN reset page. Each also matches under the legacy /api prefix.
+const HEADERLESS_ROUTES = [
+    "GET /auth/oidc/providers",
+    "GET /auth/oidc/:provider",
+    "GET /auth/oidc/:provider/callback",
+    "GET /certs",
+    "POST /oauth/token",
+    "POST /oauth/revoke",
+    "GET /user/verify/email",
+    "PATCH /user/pin/reset",
+].map((route) => {
+    const [method, path] = route.split(" ");
+    return { route, method, pattern: new RegExp(`^/api(?:/v1)?${path.replace(/:\w+/g, "[^/]+")}/?$`, "i") };
+});
+
 /**
  * Normalize an address so IPv4-mapped IPv6 and empty values remain stable keys.
  *
@@ -58,6 +74,17 @@ function getAnonymousClientHeader(headerValue) {
 }
 
 /**
+ * Find the route a request may reach without an anonymous client id.
+ *
+ * @param {import("express").Request} req - Express request.
+ * @returns {string|null} The matching route, or null when the header is required.
+ */
+function getHeaderlessRoute(req) {
+    const match = HEADERLESS_ROUTES.find(({ method, pattern }) => method === req.method && pattern.test(req.path));
+    return match?.route ?? null;
+}
+
+/**
  * Create and return an anonymous client identifier for rate-limit fairness.
  * @param {import("express").Request} req - Express request.
  * @param {import("express").Response} res - Express response.
@@ -70,7 +97,7 @@ function ensureAnonymousClientId(req, res) {
     }
 
     const clientId = crypto.randomBytes(16).toString("hex");
-    if (typeof res.setHeader === "function") {
+    if (typeof res?.setHeader === "function") {
         res.setHeader("X-Anonymous-Client-Id", clientId);
         res.setHeader("Access-Control-Expose-Headers", "X-Anonymous-Client-Id");
     }
@@ -114,10 +141,12 @@ async function getApiKeyRateLimitKey(apiKeyValue) {
 }
 
 /**
- * Resolve the request limiter key by account first, then by IP fallback.
+ * Resolve the request limiter key by account first, then by anonymous client id.
+ * An IP address is never used as a key, because every client behind the same router or reverse proxy
+ * shares one and a single noisy client would otherwise use up the budget for all of them.
  *
  * @param {import("express").Request} req - Express request.
- * @param {import("express").Response} [res] - Express response used for anonymous headers.
+ * @param {import("express").Response} [res] - Express response used to hand out a new anonymous client id.
  * @returns {Promise<string>}
  */
 async function getRequestRateLimitKey(req, res) {
@@ -141,17 +170,13 @@ async function getRequestRateLimitKey(req, res) {
         return apiRateLimitKey;
     }
 
-    if (res) {
-        const anonymousRateLimitKey = `anonymous:${ensureAnonymousClientId(req, res)}`;
-        return anonymousRateLimitKey;
-    }
-
-    const ipRateLimitKey = `ip:${normalizeIpAddress(req.ip)}`;
-    return ipRateLimitKey;
+    return `anonymous:${ensureAnonymousClientId(req, res)}`;
 }
 
 /**
- * Resolve the socket limiter key by account first, then by IP fallback.
+ * Resolve the socket limiter key by account first, then by connection.
+ * A socket that has not authenticated yet is limited on its own instead of by IP address. Behind a reverse
+ * proxy every client has the proxy's address, so an IP key would make all of them share one budget.
  *
  * @param {import("socket.io").Socket} socket - Socket connection.
  * @returns {string}
@@ -167,8 +192,7 @@ function getSocketRateLimitKey(socket) {
         return authorizationRateLimitKey;
     }
 
-    const socketIpAddress = socket.handshake?.address || socket.request?.socket?.remoteAddress;
-    return `ip:${normalizeIpAddress(socketIpAddress)}`;
+    return `socket:${socket.id}`;
 }
 
 /**
@@ -209,7 +233,11 @@ function createRateLimiter(options = {}) {
                 return;
             }
 
-            if (rateLimitKey.startsWith("anonymous:") && !getAnonymousClientHeader(req.headers[ANONYMOUS_CLIENT_HEADER])) {
+            const isAnonymous = rateLimitKey.startsWith("anonymous:");
+            const isMissingClientId = isAnonymous && !getAnonymousClientHeader(req.headers[ANONYMOUS_CLIENT_HEADER]);
+            const headerlessRoute = isMissingClientId ? getHeaderlessRoute(req) : null;
+
+            if (isMissingClientId && !headerlessRoute) {
                 next(
                     new AppError("The X-Anonymous-Client-Id header is required. Retry the request with the value provided in this response.", {
                         statusCode: 428,
@@ -221,9 +249,15 @@ function createRateLimiter(options = {}) {
             }
 
             try {
-                await httpLimiter.consume(rateLimitKey);
-                if (rateLimitKey.startsWith("anonymous:")) {
-                    await ipLimiter.consume(`ip:${normalizeIpAddress(req.ip)}`);
+                if (headerlessRoute) {
+                    // Nothing identifies the caller, so there is no per-client budget, only the higher IP ceiling.
+                    // It is counted per route, so noise here cannot lock the same IP out of the rest of the API.
+                    await ipLimiter.consume(`route:${headerlessRoute}:${normalizeIpAddress(req.ip)}`);
+                } else {
+                    await httpLimiter.consume(rateLimitKey);
+                    if (isAnonymous) {
+                        await ipLimiter.consume(`ip:${normalizeIpAddress(req.ip)}`);
+                    }
                 }
                 next();
             } catch (err) {

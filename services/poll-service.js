@@ -265,6 +265,25 @@ function updateStudentPollResponse(student, res, textRes, isRemoving, allowMulti
     }
 }
 
+/**
+ * Checks if applying a response would leave the student's stored poll response as it already is.
+ * @param {Object} student - The student object.
+ * @param {(string|string[])} res - The button response.
+ * @param {string} textRes - The text response.
+ * @param {boolean} isRemoving - Whether the user is removing their response.
+ * @param {boolean} allowMultipleResponses - Whether multiple responses are allowed.
+ * @returns {boolean} True if the response matches what the student already has.
+ */
+function isPollResponseUnchanged(student, res, textRes, isRemoving, allowMultipleResponses) {
+    const nextStudent = { pollRes: { ...student.pollRes } };
+    updateStudentPollResponse(nextStudent, res, textRes, isRemoving, allowMultipleResponses);
+
+    return (
+        JSON.stringify(nextStudent.pollRes.buttonRes) === JSON.stringify(student.pollRes.buttonRes) &&
+        (nextStudent.pollRes.textRes ?? "") === (student.pollRes.textRes ?? "")
+    );
+}
+
 
 /**
  * Modifies the creation poll data to set the prompt fields if they are missing
@@ -707,7 +726,7 @@ async function sendPollResponse(classId, res, textRes, userSession) {
         return;
     }
 
-    // If the user's response has not changed, return
+    // Track whether the button response changed so the sound only plays for real changes
     const prevRes = student.pollRes.buttonRes;
     let hasChanged = classroom.poll.allowMultipleResponses ? JSON.stringify(prevRes) !== JSON.stringify(res) : prevRes !== res;
 
@@ -719,6 +738,16 @@ async function sendPollResponse(classId, res, textRes, userSession) {
 
     // Validate poll response
     if (!isValidPollResponse(classroom.poll, res, isRemoving)) {
+        return;
+    }
+
+    // Repeating the response the student already has changes nothing. Return before the class update is broadcast,
+    // otherwise one student clicking the same answer repeatedly makes every connected client refresh for each click.
+    // A response whose pog meter progress was never recorded still goes through so that progress is not lost.
+    if (
+        isPollResponseUnchanged(student, res, textRes, isRemoving, classroom.poll.allowMultipleResponses) &&
+        (isRemoving || pollRuntimeStore.hasPogMeterIncreased(classId, email))
+    ) {
         return;
     }
 

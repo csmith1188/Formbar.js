@@ -293,6 +293,30 @@ describe("getTopHoldingPoolsForUser()", () => {
 
         expect(await getTopHoldingPoolsForUser(user.id)).toEqual([topPoolId]);
     });
+
+    it("matches isPoolUserTopHolder for every user and pool, including ties", async () => {
+        const firstHolder = await seedUser();
+        const secondHolder = await seedUser();
+        const outsider = await seedUser();
+        const tiedPoolId = await createPool({ name: "Tied Pool", defaultShareholderId: firstHolder.id });
+        const soloPoolId = await createPool({ name: "Solo Pool", defaultShareholderId: secondHolder.id });
+        const { share_item: tiedShareItemId } = await getPoolById(tiedPoolId);
+        const { share_item: soloShareItemId } = await getPoolById(soloPoolId);
+        await addItemToInventory(secondHolder.id, tiedShareItemId, 100);
+        await addItemToInventory(firstHolder.id, soloShareItemId, 40);
+
+        expect(await getTopHoldingPoolsForUser(firstHolder.id)).toEqual([tiedPoolId]);
+        expect(await getTopHoldingPoolsForUser(secondHolder.id)).toEqual([tiedPoolId, soloPoolId]);
+        expect(await getTopHoldingPoolsForUser(outsider.id)).toEqual([]);
+
+        for (const user of [firstHolder, secondHolder, outsider]) {
+            const expectedPools = [];
+            for (const poolId of [tiedPoolId, soloPoolId]) {
+                if (await isPoolUserTopHolder(poolId, user.id)) expectedPools.push(poolId);
+            }
+            expect(await getTopHoldingPoolsForUser(user.id)).toEqual(expectedPools);
+        }
+    });
 });
 
 describe("updatePoolPin()", () => {

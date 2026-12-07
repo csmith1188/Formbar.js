@@ -84,6 +84,25 @@ async function seedExchange(opts) {
     );
 }
 
+/**
+ * Create a pool whose share item is held by the given users.
+ * @param {number} id Pool id.
+ * @param {number} shareItemId Item id of the pool's shares.
+ * @param {Object<number, number>} holders Share quantity by user id.
+ * @returns {Promise<void>}
+ */
+async function seedPool(id, shareItemId, holders) {
+    await seedItem(shareItemId, `Pool ${id} Share`);
+    await mockDatabase.dbRun("INSERT INTO digipog_pools (id, name, description, amount, share_item) VALUES (?, ?, 'desc', 0, ?)", [
+        id,
+        `Pool ${id}`,
+        shareItemId,
+    ]);
+    for (const [userId, quantity] of Object.entries(holders)) {
+        await seedInventory(Number(userId), shareItemId, quantity);
+    }
+}
+
 async function notificationsFor(userId, type) {
     return mockDatabase.dbGetAll("SELECT * FROM notifications WHERE user_id = ? AND type = ?", [userId, type]);
 }
@@ -284,6 +303,23 @@ describe("getExchangeById()", () => {
         );
         expect(await getExchangeById(exchangeId, 2)).toEqual(exchange);
     });
+
+    it("shows pool exchanges to the pool's top holder but not to other shareholders", async () => {
+        await seedUser(4);
+        await seedPool(7, 70, { 1: 60, 2: 40 });
+        const exchangeId = await seedExchange({ fromUser: 3, toUser: 4, toType: "pool", toId: 7, offer: { 0: 5 } });
+
+        expect(await getExchangeById(exchangeId, 1)).toEqual(expect.objectContaining({ id: exchangeId, to: { id: 7, type: "pool", request: {} } }));
+        expect(await getExchangeById(exchangeId, 2)).toBeNull();
+    });
+
+    it("does not treat a user id as a pool id when checking top holders", async () => {
+        await seedUser(7);
+        await seedPool(7, 70, { 1: 60 });
+        const exchangeId = await seedExchange({ fromUser: 7, toUser: 3, offer: { 0: 5 } });
+
+        expect(await getExchangeById(exchangeId, 1)).toBeNull();
+    });
 });
 
 describe("getExchangesForUser()", () => {
@@ -356,7 +392,82 @@ describe("getExchangesForUser()", () => {
         const result = await getExchangesForUser(1, { limit: 2, offset: 1, filters: ["completed"] });
 
         expect(result.data.exchanges).toHaveLength(2);
-        expect(result.pagination).toEqual({ total: 3, limit: 2, offset: 1, hasMore: true });
+        expect(result.pagination).toEqual({ total: 3, limit: 2, offset: 1, hasMore: false });
+    });
+
+    it("pages through exchanges oldest first and only reports hasMore while more remain", async () => {
+        const ids = [];
+        for (let amount = 1; amount <= 5; amount++) {
+            ids.push(await seedExchange({ fromUser: 1, toUser: 2, offer: { 0: amount }, status: "completed" }));
+        }
+
+        const firstPage = await getExchangesForUser(1, { limit: 2, offset: 0 });
+        const secondPage = await getExchangesForUser(1, { limit: 2, offset: 2 });
+        const lastPage = await getExchangesForUser(1, { limit: 2, offset: 4 });
+        const pastTheEnd = await getExchangesForUser(1, { limit: 2, offset: 10 });
+
+        expect([...firstPage.data.exchanges, ...secondPage.data.exchanges, ...lastPage.data.exchanges].map((exchange) => exchange.id)).toEqual(ids);
+        expect(firstPage.pagination).toEqual({ total: 5, limit: 2, offset: 0, hasMore: true });
+        expect(secondPage.pagination.hasMore).toBe(true);
+        expect(lastPage.pagination).toEqual({ total: 5, limit: 2, offset: 4, hasMore: false });
+        expect(pastTheEnd.data.exchanges).toEqual([]);
+        expect(pastTheEnd.pagination).toEqual({ total: 5, limit: 2, offset: 10, hasMore: false });
+    });
+
+    it("combines filters and treats unknown filter names as statuses", async () => {
+        await seedExchange({ fromUser: 1, toUser: 2, offer: { 0: 5 }, status: "completed" });
+        await seedExchange({ fromUser: 2, toUser: 1, offer: { 0: 5 }, status: "completed" });
+        await seedExchange({ fromUser: 2, toUser: 1, offer: { 1: 1 }, request: { 0: 5 }, status: "pending" });
+
+        const inboundCompleted = await getExchangesForUser(1, { filters: ["inbound", "completed"] });
+        const unknownFilters = await getExchangesForUser(1, { filters: ["toString", "__proto__"] });
+
+        expect(inboundCompleted.data.exchanges).toHaveLength(1);
+        expect(inboundCompleted.data.exchanges[0].from.id).toBe(2);
+        expect(unknownFilters.data.exchanges).toEqual([]);
+        expect(unknownFilters.pagination.total).toBe(0);
+    });
+
+    it("includes exchanges of pools the user is a top holder of, on the matching side", async () => {
+        await seedUser(4);
+        await seedPool(7, 70, { 1: 60, 2: 40 });
+        const toPoolId = await seedExchange({ fromUser: 3, toUser: 4, toType: "pool", toId: 7, offer: { 0: 5 } });
+        const fromPoolId = await seedExchange({ fromUser: 4, fromType: "pool", fromId: 7, toUser: 3, offer: { 0: 5 } });
+        const unrelatedId = await seedExchange({ fromUser: 2, toUser: 3, offer: { 0: 5 } });
+        const ids = (result) => result.data.exchanges.map((exchange) => exchange.id);
+
+        expect(ids(await getExchangesForUser(1))).toEqual([toPoolId, fromPoolId]);
+        expect(ids(await getExchangesForUser(1, { filters: ["inbound"] }))).toEqual([toPoolId]);
+        expect(ids(await getExchangesForUser(1, { filters: ["outbound"] }))).toEqual([fromPoolId]);
+        expect(ids(await getExchangesForUser(2))).toEqual([unrelatedId]);
+    });
+
+    it("does not treat a user id as a pool id when matching top holders", async () => {
+        await seedUser(7);
+        await seedPool(7, 70, { 1: 60 });
+        await seedExchange({ fromUser: 7, toUser: 3, offer: { 0: 5 } });
+
+        const result = await getExchangesForUser(1);
+
+        expect(result.data.exchanges).toEqual([]);
+        expect(result.pagination.total).toBe(0);
+    });
+
+    it("runs the same number of queries no matter how many exchanges exist", async () => {
+        for (let amount = 1; amount <= 40; amount++) {
+            await seedExchange({ fromUser: 2, toUser: 3, offer: { 0: amount } });
+        }
+        await seedExchange({ fromUser: 1, toUser: 2, offer: { 0: 1 } });
+
+        const dbGetSpy = jest.spyOn(mockDatabase, "dbGet");
+        const dbGetAllSpy = jest.spyOn(mockDatabase, "dbGetAll");
+        const result = await getExchangesForUser(1);
+        const queryCount = dbGetSpy.mock.calls.length + dbGetAllSpy.mock.calls.length;
+        dbGetSpy.mockRestore();
+        dbGetAllSpy.mockRestore();
+
+        expect(result.data.exchanges).toHaveLength(1);
+        expect(queryCount).toBeLessThanOrEqual(3);
     });
 });
 

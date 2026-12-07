@@ -3,12 +3,20 @@ const { creditDigipogTransferRecipient, getPoolById, verifyPoolPin, getTopHoldin
 const { getUserDataFromDb, verifyPin } = require("@services/user-service");
 const { addItemToInventory, getItemById } = require("@services/inventory-service");
 const { createNotification } = require("@services/notification-service");
+const { buildPagination } = require("@modules/pagination");
 const ValidationError = require("@errors/validation-error");
 const ForbiddenError = require("@errors/forbidden-error");
 const NotFoundError = require("@errors/not-found-error");
 const AppError = require("@errors/app-error");
 
 const ALLOWED_EXCHANGE_TYPES = ["user", "pool"];
+
+// Exchange list filters that map to a fixed SQL condition. Any other filter is treated as a status.
+const SQL_EXCHANGE_FILTERS = {
+    trade: "request != '{}'",
+    transaction: "request = '{}'",
+    inactive: "status IN ('rejected', 'canceled', 'failed')",
+};
 
 /**
  * Filters for only the item IDs of payload
@@ -470,6 +478,29 @@ function formatExchangeFromDbToApi(rawExchange) {
 }
 
 /**
+ * Check whether a user can see an exchange: they are on either side of it, or they are a top holder
+ * of a pool on either side.
+ * @param {Object} exchange Exchange row.
+ * @param {number} userId
+ * @returns {Promise<boolean>}
+ */
+async function isExchangeVisibleToUser(exchange, userId) {
+    if (exchange.from_user_id === userId || exchange.to_user_id === userId) {
+        return true;
+    }
+
+    const poolIds = [];
+    if (exchange.from_type === "pool") poolIds.push(exchange.from_id);
+    if (exchange.to_type === "pool") poolIds.push(exchange.to_id);
+    if (poolIds.length === 0) {
+        return false;
+    }
+
+    const topHoldingPools = await getTopHoldingPoolsForUser(userId);
+    return poolIds.some((poolId) => topHoldingPools.includes(poolId));
+}
+
+/**
  * Get an exchange if the user is a participant or a top pool holder.
  * @param {number} exchangeId
  * @param {number} userId
@@ -477,32 +508,45 @@ function formatExchangeFromDbToApi(rawExchange) {
  */
 async function getExchangeById(exchangeId, userId) {
     const exchange = await dbGet("SELECT * FROM exchanges WHERE id = ?", [exchangeId]);
-    const topHoldingPools = await getTopHoldingPoolsForUser(userId);
-    if (!exchange ||
-        (
-            exchange.from_user_id !== userId &&
-            exchange.to_user_id !== userId &&
-            !topHoldingPools.includes(exchange.from_user_id) &&
-            !topHoldingPools.includes(exchange.to_user_id)
-        )
-    ) {
+    if (!exchange || !(await isExchangeVisibleToUser(exchange, userId))) {
         return null;
     }
     return formatExchangeFromDbToApi(exchange);
 }
 
 /**
- * List exchanges visible to a user, with pagination and optional filters.
+ * Build the SQL condition for exchanges where a user is on one side, either directly or as a top
+ * holder of the pool on that side.
+ * @param {"to"|"from"} side
+ * @param {number} userId
+ * @param {number[]} topHoldingPools IDs of the pools the user is a top holder of.
+ * @returns {{sql: string, params: number[]}}
+ */
+function buildSideCondition(side, userId, topHoldingPools) {
+    if (topHoldingPools.length === 0) {
+        return { sql: `${side}_user_id = ?`, params: [userId] };
+    }
+
+    const placeholders = topHoldingPools.map(() => "?").join(", ");
+    return {
+        sql: `(${side}_user_id = ? OR (${side}_type = 'pool' AND ${side}_id IN (${placeholders})))`,
+        params: [userId, ...topHoldingPools],
+    };
+}
+
+/**
+ * List exchanges visible to a user, with pagination and optional filters, oldest first. Filtering and
+ * pagination happen in SQL, so the cost depends on the page size and not on how many exchanges exist.
  * @param {number} userId
  * @param {{limit?: number, offset?: number, filters?: string[]}} options
- * @returns {Promise<{success: boolean, data: {exchanges: Object[], total: number, limit: number, offset: number, hasMore: boolean}}>} 
+ * @returns {Promise<{success: boolean, data: {exchanges: Object[]}, pagination: {total: number, limit: number, offset: number, hasMore: boolean}}>}
  */
 async function getExchangesForUser(userId, options) {
     options = {
         limit: 20,
         offset: 0,
         filters: ["included"],
-        ...options
+        ...options,
     };
 
     let { limit, offset, filters } = options;
@@ -514,77 +558,43 @@ async function getExchangesForUser(userId, options) {
         filters.add("included");
     }
 
-    // Filters that can be achieved with a simple sql condition
-    const sqlFilters = {
-        trade: "request != '{}'",
-        transaction: "request = '{}'",
-        inactive: "status IN ('rejected', 'canceled', 'failed')"
-    }
-    // Filters that are easier to implement in JS
-    // All are functions that return a Promise<boolean>
-    const jsFilters = {
-        inbound: async (exchange) => {
-            return exchange.to_user_id === userId || (await getTopHoldingPoolsForUser(userId)).includes(exchange.to_id);
-        },
-        outbound: async (exchange) => {
-            return exchange.from_user_id === userId || (await getTopHoldingPoolsForUser(userId)).includes(exchange.from_id);
-        },
-        included: async (exchange) => {
-            return (exchange.to_user_id === userId || (await getTopHoldingPoolsForUser(userId)).includes(exchange.to_id) ||
-                exchange.from_user_id === userId || (await getTopHoldingPoolsForUser(userId)).includes(exchange.from_id));
-        },
-    }
+    // Every participation filter needs the user's pools, so look them up once
+    const topHoldingPools = await getTopHoldingPoolsForUser(userId);
+    const inbound = buildSideCondition("to", userId, topHoldingPools);
+    const outbound = buildSideCondition("from", userId, topHoldingPools);
+    const participationFilters = {
+        inbound,
+        outbound,
+        included: { sql: `(${inbound.sql} OR ${outbound.sql})`, params: [...inbound.params, ...outbound.params] },
+    };
 
-    let activeSqlFilters = [];
-    let statusFilters = [];
-    let activeJsFilters = [];
-
+    const conditions = [];
+    const params = [];
     for (const filter of filters) {
-        const sqlFilter = sqlFilters[filter];
-        const jsFilter = jsFilters[filter];
-
-        // Treat filter as filtering for a specific status if no sqlFilter of jsFilter defined
-        // Use as statusFilters as binding parameters to avoid injection
-        if (jsFilter == null && sqlFilter == null) {
-            activeSqlFilters.push(`status = ?`);
-            statusFilters.push(filter);
-        } else if (sqlFilter != null) {
-            activeSqlFilters.push(sqlFilter);
-        }
-
-        if (jsFilter != null) activeJsFilters.push(jsFilter);
-    }
-
-    let whereClause = activeSqlFilters.join(" AND ");
-    if (whereClause !== "") {
-        whereClause = "WHERE " + whereClause;
-    }
-
-    // Limit and offset can only be applied after jsFilters
-    const exchanges = await dbGetAll("SELECT * FROM exchanges " + whereClause, statusFilters);
-    let filteredExchanges = []
-
-    for (const exchange of exchanges) {
-        const filterResults = await Promise.allSettled(activeJsFilters.map((filter) => filter.call(this, exchange)));
-
-        if (filterResults.every((result) => result.value)) {
-            filteredExchanges.push(formatExchangeFromDbToApi(exchange));
+        if (Object.hasOwn(participationFilters, filter)) {
+            conditions.push(participationFilters[filter].sql);
+            params.push(...participationFilters[filter].params);
+        } else if (Object.hasOwn(SQL_EXCHANGE_FILTERS, filter)) {
+            conditions.push(SQL_EXCHANGE_FILTERS[filter]);
+        } else {
+            // Treat as a status filter, bound as a parameter to avoid injection
+            conditions.push("status = ?");
+            params.push(filter);
         }
     }
 
-    const finalExchanges = filteredExchanges.slice(offset, offset + limit);
+    const whereClause = `WHERE ${conditions.join(" AND ")}`;
+    const { total } = await dbGet(`SELECT COUNT(*) AS total FROM exchanges ${whereClause}`, params);
+    const rows = await dbGetAll(`SELECT * FROM exchanges ${whereClause} ORDER BY id ASC LIMIT ? OFFSET ?`, [...params, limit, offset]);
+    const exchanges = rows.map((row) => formatExchangeFromDbToApi(row));
+
     return {
         success: true,
         data: {
-            exchanges: finalExchanges,
+            exchanges,
         },
-        pagination: {
-            total: filteredExchanges.length,
-            limit,
-            offset,
-            hasMore: filteredExchanges.length > limit
-        }
-    }
+        pagination: buildPagination(total, limit, offset, exchanges.length),
+    };
 }
 
 /**
