@@ -1,6 +1,7 @@
 const { createClient } = require('redis')
 const config = require('./config')
 
+/** @type {import('redis').RedisClientType | null} */
 let redisClient = null
 
 /**
@@ -29,7 +30,7 @@ async function initRedis() {
 }
 
 /**
- * Set a key-value pair with redis.
+ * Set a key-value pair with redis. The value is set in the JSON syntax.
  * @param {string} key - Name of the key you are setting
  * @param {*} value - Value that is set
  * @param {string} [property] - (Optional) Specifies the property of the key to set the value to.
@@ -45,7 +46,7 @@ async function redisSet(key, value, property = null) {
                 return false
             }) // Break if there is an error
     } else {
-        await redisClient.set(key, value)
+        await redisClient.json.set(key, value)
             .catch((err) => {
                 console.error('Redis error:', err)
                 return false
@@ -58,7 +59,7 @@ async function redisSet(key, value, property = null) {
 /**
  * Gets a value from redis.
  * @param {string} key - The key for the value you are trying to get.
- * @param {string} [property] - (Optional) If the value for the key is an object, this gets a specific property of the value.
+ * @param {string} [property] - (Optional) If the value for the key is an object, this gets a specific property of the value. Set `property` to `all` to get all the properties of `key`.
  * @returns {*} - Returns the value associated with the key.
  */
 async function redisGet(key, property = null) {
@@ -66,14 +67,16 @@ async function redisGet(key, property = null) {
 
     let value
 
-    if (property) {
+    if (property === 'all') {
+        value = await redisClient.hGetAll(key) // If a property is included, get the property
+    } else if (property) {
         if (typeof property !== 'string') throw new Error('Property must be a string')
         else value = await redisClient.hGet(key, property) // If a property is included, get the property
     }
 
     else value = await redisClient.get(key)
 
-    return value
+    return JSON.parse(value)
 }
 
 module.exports = {
