@@ -73,7 +73,7 @@ Common local settings:
    - HTTP request: `api/v1/controllers/**`
    - Socket event: `sockets/**`
    - Shared rule: `services/**`
-   - Schema/data shape: `database/migrations/**`
+   - Schema/data shape: `database/migrations-v2/`
    - Auth/scope: `middleware/**`, `modules/scopes.js`, `services/role-service.js`
 6. Run a focused test before changing code when practical. It gives you a baseline.
 

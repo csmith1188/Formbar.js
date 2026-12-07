@@ -513,7 +513,8 @@ async function getPreviousPolls(classId, limit = 20, offset = 0, includeResponse
 			const userResponses = await dbGetAll("SELECT * FROM poll_answers WHERE classId = ? AND pollId = ?", [classId, poll.id]);
 
 			userResponses.map((studentRes) => {
-				const studentResponseIds = JSON.parse(studentRes.responseIds);
+				// Text-only answers are saved with a null responseIds
+				const studentResponseIds = JSON.parse(studentRes.responseIds || "[]");
 				const matchingResponses = parsedResponses.filter((response) => studentResponseIds.includes(response.id));
 				matchingResponses.forEach((matchedResp) => matchedResp.studentsResponded.push(
 					{
