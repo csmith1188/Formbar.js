@@ -16,10 +16,7 @@ if (!fs.existsSync("database/database.db")) {
     return;
 }
 
-const { initRedis } = require("@modules/redis.js");
-
-// Init Redis
-initRedis()
+const { initRedis, redisClient } = require("@modules/redis.js");
 
 // Custom modules
 const authentication = require("@middleware/authentication.js");
@@ -227,8 +224,10 @@ async function startServer() {
 
     // Connect to redis
     if (process.env.REDIS_ENABLED === 'true') {
-        await redisClient.connect()
-        console.log('Connected to redis client')
+        // Init Redis
+        let success = await initRedis()
+        if (!success) throw new Error('Server startup failed while starting Redis.')
+        else console.log('Successfully initialized Redis')
     }
 
     // Start the server
