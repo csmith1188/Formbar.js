@@ -295,6 +295,194 @@ describe("poll auto-end options", () => {
     });
 });
 
+describe("sendPollResponse", () => {
+    const { userSocketUpdates } = require("../../sockets/init");
+    const { advancedEmitToClass } = require("@services/socket-updates-service");
+    const { pollRuntimeStore } = require("@stores/poll-runtime-store");
+    const session = { email: "student1@test.com", id: 10 };
+    let classUpdate;
+
+    /**
+     * Creates an active classroom with one student and a two answer poll.
+     * @param {Object} [pollOverrides] - Poll fields to override.
+     * @param {Object} [studentOverrides] - Student fields to override.
+     * @returns {Object} The student that can respond.
+     */
+    function setupVotingClassroom(pollOverrides = {}, studentOverrides = {}) {
+        mockClassrooms[1] = {
+            isActive: true,
+            poll: {
+                status: true,
+                allowMultipleResponses: false,
+                allowVoteChanges: true,
+                allowTextResponses: false,
+                excludedRespondents: [],
+                responses: [
+                    { answer: "A", weight: 1 },
+                    { answer: "B", weight: 1 },
+                ],
+                ...pollOverrides,
+            },
+            students: {
+                "student1@test.com": {
+                    id: 10,
+                    email: "student1@test.com",
+                    pogMeter: 0,
+                    isOffline: false,
+                    pollRes: { buttonRes: "", textRes: "" },
+                    ...studentOverrides,
+                },
+            },
+        };
+        return mockClassrooms[1].students["student1@test.com"];
+    }
+
+    beforeEach(() => {
+        const pogMeterIncreased = new Set();
+        pollRuntimeStore.hasPogMeterIncreased.mockImplementation((classId, email) => pogMeterIncreased.has(`${classId}:${email}`));
+        pollRuntimeStore.markPogMeterIncreased.mockImplementation((classId, email) => pogMeterIncreased.add(`${classId}:${email}`));
+        classStateStore.getUser.mockReturnValue({ id: 10, email: session.email });
+        classUpdate = jest.fn();
+        userSocketUpdates.set(session.email, new Map([["socket-1", { classUpdate }]]));
+    });
+
+    afterEach(() => {
+        userSocketUpdates.clear();
+        pollRuntimeStore.hasPogMeterIncreased.mockImplementation(() => false);
+        pollRuntimeStore.markPogMeterIncreased.mockImplementation(() => {});
+    });
+
+    it("records the first response, plays the poll sound and broadcasts the class update", async () => {
+        const student = setupVotingClassroom();
+
+        await sendPollResponse(1, "A", "", session);
+
+        expect(student.pollRes.buttonRes).toBe("A");
+        expect(advancedEmitToClass).toHaveBeenCalledWith("pollSound", 1, {});
+        expect(classUpdate).toHaveBeenCalledTimes(1);
+        expect(classUpdate).toHaveBeenCalledWith(1, { global: true });
+    });
+
+    it("does not broadcast again when the student repeats the response they already have", async () => {
+        const student = setupVotingClassroom();
+        await sendPollResponse(1, "A", "", session);
+        const answeredAt = student.pollRes.time;
+        classUpdate.mockClear();
+        advancedEmitToClass.mockClear();
+
+        for (let click = 0; click < 20; click++) {
+            await sendPollResponse(1, "A", "", session);
+        }
+
+        expect(classUpdate).not.toHaveBeenCalled();
+        expect(advancedEmitToClass).not.toHaveBeenCalled();
+        expect(student.pollRes.buttonRes).toBe("A");
+        expect(student.pollRes.time).toBe(answeredAt);
+    });
+
+    it("broadcasts every time the student switches to a different response", async () => {
+        const student = setupVotingClassroom();
+
+        for (const answer of ["A", "B", "A", "B"]) {
+            await sendPollResponse(1, answer, "", session);
+        }
+
+        expect(student.pollRes.buttonRes).toBe("B");
+        expect(classUpdate).toHaveBeenCalledTimes(4);
+    });
+
+    it("broadcasts when only the text response changes", async () => {
+        const student = setupVotingClassroom({ allowTextResponses: true });
+
+        await sendPollResponse(1, "A", "first", session);
+        await sendPollResponse(1, "A", "second", session);
+        await sendPollResponse(1, "A", "second", session);
+
+        expect(student.pollRes.textRes).toBe("second");
+        expect(classUpdate).toHaveBeenCalledTimes(2);
+    });
+
+    it("treats a missing text response the same as an empty one", async () => {
+        setupVotingClassroom();
+
+        await sendPollResponse(1, "A", undefined, session);
+        await sendPollResponse(1, "A", "", session);
+
+        expect(classUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    it("broadcasts removing a response once and ignores repeated removals", async () => {
+        const student = setupVotingClassroom();
+        await sendPollResponse(1, "A", "", session);
+        classUpdate.mockClear();
+        advancedEmitToClass.mockClear();
+
+        await sendPollResponse(1, "remove", "", session);
+        await sendPollResponse(1, "remove", "", session);
+
+        expect(student.pollRes.buttonRes).toBe("");
+        expect(advancedEmitToClass).toHaveBeenCalledWith("removePollSound", 1, {});
+        expect(classUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    it("ignores removing a response the student never gave", async () => {
+        setupVotingClassroom();
+
+        await sendPollResponse(1, "remove", "", session);
+
+        expect(classUpdate).not.toHaveBeenCalled();
+        expect(advancedEmitToClass).not.toHaveBeenCalled();
+    });
+
+    it("compares multiple response selections as a whole", async () => {
+        const student = setupVotingClassroom({ allowMultipleResponses: true });
+
+        await sendPollResponse(1, ["A"], "", session);
+        await sendPollResponse(1, ["A"], "", session);
+        await sendPollResponse(1, ["A", "B"], "", session);
+        await sendPollResponse(1, ["A", "B"], "", session);
+        await sendPollResponse(1, [], "", session);
+        await sendPollResponse(1, [], "", session);
+
+        expect(student.pollRes.buttonRes).toEqual([]);
+        expect(classUpdate).toHaveBeenCalledTimes(3);
+    });
+
+    it("ignores every change when the poll does not allow vote changes", async () => {
+        const student = setupVotingClassroom({ allowVoteChanges: false });
+        await sendPollResponse(1, "A", "", session);
+        classUpdate.mockClear();
+
+        await sendPollResponse(1, "B", "", session);
+        await sendPollResponse(1, "A", "", session);
+
+        expect(student.pollRes.buttonRes).toBe("A");
+        expect(classUpdate).not.toHaveBeenCalled();
+    });
+
+    it("still records pog meter progress for a matching response that never earned any", async () => {
+        const student = setupVotingClassroom({}, { pollRes: { buttonRes: "A", textRes: "" } });
+
+        await sendPollResponse(1, "A", "", session);
+
+        expect(student.pogMeter).toBeGreaterThan(0);
+        expect(pollRuntimeStore.markPogMeterIncreased).toHaveBeenCalledWith(1, session.email);
+        expect(classUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not award pog meter progress twice for repeated responses", async () => {
+        const student = setupVotingClassroom();
+
+        await sendPollResponse(1, "A", "", session);
+        const pogMeterAfterFirstResponse = student.pogMeter;
+        await sendPollResponse(1, "A", "", session);
+        await sendPollResponse(1, "B", "", session);
+
+        expect(pogMeterAfterFirstResponse).toBeGreaterThan(0);
+        expect(student.pogMeter).toBe(pogMeterAfterFirstResponse);
+    });
+});
+
 describe("getPollResponses", () => {
     it("returns empty object when poll.status is false", () => {
         const result = getPollResponses(makeClassData({ pollStatus: false }));
