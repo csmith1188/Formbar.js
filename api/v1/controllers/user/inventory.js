@@ -237,7 +237,7 @@ module.exports = (router) => {
     router.delete(
         "/user/:id/inventory/:itemId",
         isAuthenticated,
-        isOwnerOrHasScopes(ownsInventory, [SCOPES.GLOBAL.EXCHANGES.CREATE]),
+        isOwnerOrHasScopes(ownsInventory, [SCOPES.GLOBAL.USERS.MANAGE]),
         async (req, res) => {
             const { id, itemId } = req.params;
             const { quantity } = req.body;
