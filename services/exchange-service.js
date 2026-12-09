@@ -535,8 +535,8 @@ function buildSideCondition(side, userId, topHoldingPools) {
 }
 
 /**
- * List exchanges visible to a user, with pagination and optional filters, oldest first. Filtering and
- * pagination happen in SQL, so the cost depends on the page size and not on how many exchanges exist.
+ * List exchanges visible to a user, with pagination and optional filters, most recently updated first.
+ * Filtering and pagination happen in SQL, so only the requested page is loaded and formatted.
  * @param {number} userId
  * @param {{limit?: number, offset?: number, filters?: string[]}} options
  * @returns {Promise<{success: boolean, data: {exchanges: Object[]}, pagination: {total: number, limit: number, offset: number, hasMore: boolean}}>}
@@ -585,7 +585,11 @@ async function getExchangesForUser(userId, options) {
 
     const whereClause = `WHERE ${conditions.join(" AND ")}`;
     const { total } = await dbGet(`SELECT COUNT(*) AS total FROM exchanges ${whereClause}`, params);
-    const rows = await dbGetAll(`SELECT * FROM exchanges ${whereClause} ORDER BY id ASC LIMIT ? OFFSET ?`, [...params, limit, offset]);
+    const rows = await dbGetAll(`SELECT * FROM exchanges ${whereClause} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`, [
+        ...params,
+        limit,
+        offset,
+    ]);
     const exchanges = rows.map((row) => formatExchangeFromDbToApi(row));
 
     return {

@@ -195,7 +195,22 @@ describe("GET /api/v1/user/:id/exchanges", () => {
         expect(res.body.pagination).toEqual({ total: 0, limit: 20, offset: 0, hasMore: false });
     });
 
-    it("pages through exchanges oldest first with limit and offset", async () => {
+    it("puts a recently settled exchange on the first page, ahead of newer untouched ones", async () => {
+        const { tokens, user } = await seedStudent(1);
+        const { user: other } = await seedStudent(2);
+        const settledLater = await seedExchange({ fromUser: user.id, toUser: other.id, offer: { 0: 1 } });
+        await seedExchange({ fromUser: user.id, toUser: other.id, offer: { 0: 2 } });
+        await mockDatabase.dbRun("UPDATE exchanges SET status = 'completed', updated_at = ? WHERE id = ?", [
+            new Date(Date.now() + 60_000).toISOString(),
+            settledLater,
+        ]);
+
+        const firstPage = await getAs(`/api/v1/user/${user.id}/exchanges?limit=1`, tokens);
+
+        expect(idsOf(firstPage)).toEqual([settledLater]);
+    });
+
+    it("pages through exchanges newest first with limit and offset", async () => {
         const { tokens, user } = await seedStudent(1);
         const { user: other } = await seedStudent(2);
         const ids = [];
@@ -208,7 +223,7 @@ describe("GET /api/v1/user/:id/exchanges", () => {
         const lastPage = await getAs(`/api/v1/user/${user.id}/exchanges?limit=2&offset=4`, tokens);
         const pastTheEnd = await getAs(`/api/v1/user/${user.id}/exchanges?limit=2&offset=10`, tokens);
 
-        expect([...idsOf(firstPage), ...idsOf(secondPage), ...idsOf(lastPage)]).toEqual(ids);
+        expect([...idsOf(firstPage), ...idsOf(secondPage), ...idsOf(lastPage)]).toEqual([...ids].reverse());
         expect(firstPage.body.pagination).toEqual({ total: 5, limit: 2, offset: 0, hasMore: true });
         expect(secondPage.body.pagination).toEqual({ total: 5, limit: 2, offset: 2, hasMore: true });
         expect(lastPage.body.pagination).toEqual({ total: 5, limit: 2, offset: 4, hasMore: false });
@@ -247,13 +262,13 @@ describe("GET /api/v1/user/:id/exchanges", () => {
         const pagedInbound = await getAs(`${path}?filter=inbound&limit=1&offset=1`, tokens);
         const unknown = await getAs(`${path}?filter=toString,__proto__`, tokens);
 
-        expect(idsOf(defaults)).toEqual([outboundTrade, inboundCompleted, inboundTrade, outboundCanceled]);
-        expect(idsOf(inbound)).toEqual([inboundCompleted, inboundTrade]);
+        expect(idsOf(defaults)).toEqual([outboundCanceled, inboundTrade, inboundCompleted, outboundTrade]);
+        expect(idsOf(inbound)).toEqual([inboundTrade, inboundCompleted]);
         expect(idsOf(inboundAndCompleted)).toEqual([inboundCompleted]);
         expect(idsOf(withWhitespace)).toEqual([inboundCompleted]);
         expect(idsOf(outboundAndInactive)).toEqual([outboundCanceled]);
-        expect(idsOf(trades)).toEqual([outboundTrade, inboundTrade]);
-        expect(idsOf(pagedInbound)).toEqual([inboundTrade]);
+        expect(idsOf(trades)).toEqual([inboundTrade, outboundTrade]);
+        expect(idsOf(pagedInbound)).toEqual([inboundCompleted]);
         expect(pagedInbound.body.pagination).toEqual({ total: 2, limit: 1, offset: 1, hasMore: false });
         expect(unknown.status).toBe(200);
         expect(idsOf(unknown)).toEqual([]);
@@ -275,10 +290,10 @@ describe("GET /api/v1/user/:id/exchanges", () => {
         const holderOutbound = await getAs(`/api/v1/user/${holder.id}/exchanges?filter=outbound`, holderTokens);
         const minorAll = await getAs(`/api/v1/user/${minorHolder.id}/exchanges`, minorTokens);
 
-        expect(idsOf(holderAll)).toEqual([toPool, fromPool]);
+        expect(idsOf(holderAll)).toEqual([fromPool, toPool]);
         expect(idsOf(holderInbound)).toEqual([toPool]);
         expect(idsOf(holderOutbound)).toEqual([fromPool]);
-        expect(holderAll.body.data.exchanges[0].to).toMatchObject({ id: 9, type: "pool" });
+        expect(holderAll.body.data.exchanges[1].to).toMatchObject({ id: 9, type: "pool" });
         expect(idsOf(minorAll)).toEqual([unrelated]);
     });
 

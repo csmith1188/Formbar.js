@@ -22,7 +22,7 @@ module.exports = (router) => {
      *   get:
      *     summary: List the user's exchanges
      *     description: >
-     *       Returns the user's exchanges based on metadata filters
+     *       Returns the user's exchanges based on metadata filters, most recently updated first
      *     tags: [Exchanges, Users]
      *     security:
      *       - bearerAuth: []

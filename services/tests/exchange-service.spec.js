@@ -379,8 +379,7 @@ describe("getExchangesForUser()", () => {
 
         expect(tradeResult.data.exchanges).toHaveLength(1);
         expect(transactionResult.data.exchanges).toHaveLength(3);
-        expect(inactiveResult.data.exchanges).toHaveLength(2);
-        expect(inactiveResult.data.exchanges[0].status).toBe("canceled");
+        expect(inactiveResult.data.exchanges.map((exchange) => exchange.status)).toEqual(["rejected", "canceled"]);
         expect(rejectedResult.data.exchanges[0].status).toBe("rejected");
     });
 
@@ -395,7 +394,19 @@ describe("getExchangesForUser()", () => {
         expect(result.pagination).toEqual({ total: 3, limit: 2, offset: 1, hasMore: false });
     });
 
-    it("pages through exchanges oldest first and only reports hasMore while more remain", async () => {
+    it("orders by last update, newest first, and breaks ties by id", async () => {
+        const settledLater = await seedExchange({ offer: { 0: 1 } });
+        const older = await seedExchange({ offer: { 0: 2 } });
+        const newer = await seedExchange({ offer: { 0: 3 } });
+        await mockDatabase.dbRun("UPDATE exchanges SET created_at = ?, updated_at = ?", ["2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z"]);
+        await mockDatabase.dbRun("UPDATE exchanges SET updated_at = ? WHERE id = ?", ["2026-02-01T00:00:00.000Z", settledLater]);
+
+        const result = await getExchangesForUser(1);
+
+        expect(result.data.exchanges.map((exchange) => exchange.id)).toEqual([settledLater, newer, older]);
+    });
+
+    it("pages through exchanges newest first and only reports hasMore while more remain", async () => {
         const ids = [];
         for (let amount = 1; amount <= 5; amount++) {
             ids.push(await seedExchange({ fromUser: 1, toUser: 2, offer: { 0: amount }, status: "completed" }));
@@ -406,7 +417,9 @@ describe("getExchangesForUser()", () => {
         const lastPage = await getExchangesForUser(1, { limit: 2, offset: 4 });
         const pastTheEnd = await getExchangesForUser(1, { limit: 2, offset: 10 });
 
-        expect([...firstPage.data.exchanges, ...secondPage.data.exchanges, ...lastPage.data.exchanges].map((exchange) => exchange.id)).toEqual(ids);
+        expect([...firstPage.data.exchanges, ...secondPage.data.exchanges, ...lastPage.data.exchanges].map((exchange) => exchange.id)).toEqual(
+            [...ids].reverse()
+        );
         expect(firstPage.pagination).toEqual({ total: 5, limit: 2, offset: 0, hasMore: true });
         expect(secondPage.pagination.hasMore).toBe(true);
         expect(lastPage.pagination).toEqual({ total: 5, limit: 2, offset: 4, hasMore: false });
@@ -436,7 +449,7 @@ describe("getExchangesForUser()", () => {
         const unrelatedId = await seedExchange({ fromUser: 2, toUser: 3, offer: { 0: 5 } });
         const ids = (result) => result.data.exchanges.map((exchange) => exchange.id);
 
-        expect(ids(await getExchangesForUser(1))).toEqual([toPoolId, fromPoolId]);
+        expect(ids(await getExchangesForUser(1))).toEqual([fromPoolId, toPoolId]);
         expect(ids(await getExchangesForUser(1, { filters: ["inbound"] }))).toEqual([toPoolId]);
         expect(ids(await getExchangesForUser(1, { filters: ["outbound"] }))).toEqual([fromPoolId]);
         expect(ids(await getExchangesForUser(2))).toEqual([unrelatedId]);
