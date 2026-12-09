@@ -146,11 +146,13 @@ async function validateExchangePartyFields(exchangeParty, payload, name, payload
     if (typeof exchangeParty !== "object") {
         throw new ValidationError(`'${name}' must be an object.`);
     }
-    if (exchangeParty.id == null || exchangeParty.id <= 0) {
-        throw new ValidationError(`'id' field of '${name}' must be a valid user or pool ID.`);
-    }
     if (exchangeParty.type == null || !(ALLOWED_EXCHANGE_TYPES.includes(exchangeParty.type))) {
         throw new ValidationError(`'type' field of '${name}' must be either 'user' or 'pool'.`);
+    }
+    // Pool ID 0 is the Formbar Developer Pool, so pools allow 0 while users start at 1
+    const minimumId = exchangeParty.type === "pool" ? 0 : 1;
+    if (!Number.isInteger(exchangeParty.id) || exchangeParty.id < minimumId) {
+        throw new ValidationError(`'id' field of '${name}' must be a valid user or pool ID.`);
     }
 
     let exchangeAccount = exchangeParty.type === "user" ? await getUserDataFromDb(exchangeParty.id) : await getPoolById(exchangeParty.id);
@@ -290,7 +292,7 @@ async function createExchange(exchange) {
             await dbRun("BEGIN IMMEDIATE TRANSACTION");
             {
                 if (offerDigipogs > 0) {
-                    exchangeDigipogs(offerDigipogs, from.type, from.id, to.type, to.id);
+                    await exchangeDigipogs(offerDigipogs, from.type, from.id, to.type, to.id);
                 }
                 // Transfer items
                 for (const [itemId, quantity] of Object.entries(offerItems)) {

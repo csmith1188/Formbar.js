@@ -191,6 +191,25 @@ describe("createExchange()", () => {
         expect(await userBalance(2)).toBe(122);
         expect(result.exchangeId).toBeDefined();
     });
+
+    it("accepts the Formbar Developer Pool (id 0) as a recipient but rejects user id 0", async () => {
+        await seedPool(0, 50, { 1: 100 });
+
+        const result = await createExchange({
+            from: { id: 2, type: "user", pin: PIN, offer: { 0: 40 } },
+            to: { id: 0, type: "pool", request: {} },
+        });
+
+        expect(result.status).toBe(200);
+        expect(await userBalance(2)).toBe(60);
+
+        await expect(
+            createExchange({
+                from: { id: 2, type: "user", pin: PIN, offer: { 0: 1 } },
+                to: { id: 0, type: "user", request: {} },
+            })
+        ).rejects.toThrow("must be a valid user or pool ID");
+    });
 });
 
 describe("acceptExchange()", () => {

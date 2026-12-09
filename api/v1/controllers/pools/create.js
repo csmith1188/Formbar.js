@@ -6,7 +6,6 @@ const { requireBodyParam } = require("@modules/error-wrapper");
 const digipogService = require("@services/digipog-service");
 const { createExchange } = require("@services/exchange-service");
 const ValidationError = require("@errors/validation-error");
-const AppError = require("@errors/app-error");
 
 /**
  * Register create controller routes.
@@ -130,10 +129,7 @@ module.exports = (router) => {
                 reason: "Pool Creation Fee"
             }
             const exchangeResult = await createExchange(payload);
-
-            if (!exchangeResult.success) {
-                throw new AppError(exchangeResult.message, { statusCode: 400, event: "digipogs.transfer.failed", reason: "transfer_error" });
-            }
+            await createExchange(payload);
         }
 
         // Create the pool
