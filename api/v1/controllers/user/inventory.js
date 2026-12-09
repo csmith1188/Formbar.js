@@ -62,7 +62,7 @@ module.exports = (router) => {
      *       403:
      *         description: Forbidden
      */
-    router.get("/user/:id/inventory/", isAuthenticated, isOwnerOrHasScopes(ownsInventory, [SCOPES.GLOBAL.USERS.MANAGE]), async (req, res) => {
+    router.get("/user/:id/inventory/", isAuthenticated, isOwnerOrHasScopes(ownsInventory, [SCOPES.GLOBAL.EXCHANGES.CREATE]), async (req, res) => {
         req.infoEvent("user.inventory.get", "Fetching user inventory");
         requireParam(req.params.id, "id");
 
