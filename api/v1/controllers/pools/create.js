@@ -128,7 +128,6 @@ module.exports = (router) => {
                 },
                 reason: "Pool Creation Fee"
             }
-            const exchangeResult = await createExchange(payload);
             await createExchange(payload);
         }
 
