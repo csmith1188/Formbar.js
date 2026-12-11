@@ -1,4 +1,3 @@
-# Digipogs
 Digipogs are digital [pogs](https://en.wikipedia.org/wiki/Milk_caps_(game)). Pogs are coin-shaped toys whose history and explanation are beyond the scope of this documentation. For the purposes of Formbar, digipogs are a currency that can be earned by interacting with the Formbar, and can be transferred to other users, presumably in exchange for some other good or service.
 
 Each student's Digipogs and Pog Meter status can be seen on their profile.
