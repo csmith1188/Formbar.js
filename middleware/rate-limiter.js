@@ -205,7 +205,7 @@ function getSocketRateLimitKey(socket) {
 const { settings, rateLimit: rateLimitConfig } = require("@modules/config.js");
 
 function createRateLimiter(options = {}) {
-    const basePoints = Number.isFinite(options.basePoints) ? options.basePoints : (rateLimitConfig?.basePoints ?? 2000);
+    const basePoints = Number.isFinite(options.basePoints) ? options.basePoints : (rateLimitConfig?.basePoints ?? 20000);
     const durationSeconds = Number.isFinite(options.durationSeconds)
         ? options.durationSeconds
         : (rateLimitConfig?.durationSeconds ?? RATE_LIMIT_DURATION_SECONDS);

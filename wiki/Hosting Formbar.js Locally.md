@@ -159,9 +159,9 @@ MICROSOFT_OIDC_TENANT_ID=''
 #   Default: 1 (no change).
 RATE_LIMIT_MULTIPLIER='1'
 
-# RATE_LIMIT_BASE_POINTS - Base number of points applied before multiplier (default: 2000)
-#   Example: set to 2000 to allow 2000 requests per `RATE_LIMIT_DURATION_SECONDS` window
-RATE_LIMIT_BASE_POINTS='2000'
+# RATE_LIMIT_BASE_POINTS - Base number of points applied before multiplier (default: 20000)
+#   Example: set to 20000 to allow 20000 requests per `RATE_LIMIT_DURATION_SECONDS` window
+RATE_LIMIT_BASE_POINTS='20000'
 
 # RATE_LIMIT_DURATION_SECONDS - Window duration in seconds for the base points (default: 900)
 #   Example: set to 60 for per-minute limits, or 900 for 15-minute windows
