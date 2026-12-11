@@ -1,4 +1,3 @@
-# Exchanges
 Exchanges is new system added in Formbar 3.0 that supersedes the deprecated transfer and trade systems. Users can offer and request items and digipogs from other users. The Formbar Developer Pool (ID 0) automatically receives the 10% tax from all transfers
 
 # Transactions vs. Trades

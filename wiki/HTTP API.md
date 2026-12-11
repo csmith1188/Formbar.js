@@ -1,5 +1,3 @@
-# HTTP API
-
 The complete HTTP API reference, including endpoints, authentication requirements, request and response schemas, and examples, is available from a running Formbar.js server:
 
 - `/docs` - Interactive Swagger UI
