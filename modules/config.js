@@ -88,16 +88,16 @@ function getConfig() {
 
         // Rate limiter defaults (can be overridden via env)
         rateLimit: {
-            basePoints: parseInt(process.env.RATE_LIMIT_BASE_POINTS, 10) || 200, // Base points applied before multiplier (default: 100 requests)
+            basePoints: parseInt(process.env.RATE_LIMIT_BASE_POINTS, 10) || 2000, // Base points applied before multiplier (default: 2000 requests)
             durationSeconds: parseInt(process.env.RATE_LIMIT_DURATION_SECONDS, 10) || 900, // Window duration in seconds (default: 15m)
         },
 
         // Rate limit for digipogs setitngs
         digipogRateLimit: {
-            maxAttempts: parseInt(process.env.DIGIPOG_RATE_LIMIT_MAX_ATTEMPTS, 10) || 5,
-            lockoutDuration: parseInt(process.env.DIGIPOG_RATE_LIMIT_LOCKOUT_DURATION, 10) || 15 * 60 * 1000, // 15 minutes in milliseconds
+            maxAttempts: parseInt(process.env.DIGIPOG_RATE_LIMIT_MAX_ATTEMPTS, 10) || 50,
+            lockoutDuration: parseInt(process.env.DIGIPOG_RATE_LIMIT_LOCKOUT_DURATION, 10) || 90 * 1000, // 1.5 minutes in milliseconds
             attemptWindow: parseInt(process.env.DIGIPOG_RATE_LIMIT_ATTEMPT_WINDOW, 10) || 5 * 60 * 1000, // 5 minute sliding window
-            minDelayBetweenAttempts: parseInt(process.env.DIGIPOG_RATE_LIMIT_MIN_DELAY_BETWEEN_ATTEMPTS, 10) || 500, // 500ms minimum delay
+            minDelayBetweenAttempts: parseInt(process.env.DIGIPOG_RATE_LIMIT_MIN_DELAY_BETWEEN_ATTEMPTS, 10) || 50, // 50ms minimum delay
         },
 
         publicKey: publicKey,
