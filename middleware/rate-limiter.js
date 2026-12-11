@@ -205,6 +205,7 @@ function getSocketRateLimitKey(socket) {
 const { settings, rateLimit: rateLimitConfig } = require("@modules/config.js");
 
 function createRateLimiter(options = {}) {
+    const enabled = options.enabled ?? rateLimitConfig?.enabled ?? false;
     const basePoints = Number.isFinite(options.basePoints) ? options.basePoints : (rateLimitConfig?.basePoints ?? 20000);
     const durationSeconds = Number.isFinite(options.durationSeconds)
         ? options.durationSeconds
@@ -217,6 +218,13 @@ function createRateLimiter(options = {}) {
     const httpLimiter = new RateLimiterMemory({ points, duration: durationSeconds });
     const ipLimiter = new RateLimiterMemory({ points: Math.max(points, points * 10), duration: durationSeconds });
     const socketLimiter = new RateLimiterMemory({ points, duration: durationSeconds });
+
+    if (!enabled) {
+        return {
+            httpMiddleware: (_req, _res, next) => next(),
+            socketMiddleware: (_socket, next) => next(),
+        };
+    }
 
     return {
         httpMiddleware: async (req, res, next) => {

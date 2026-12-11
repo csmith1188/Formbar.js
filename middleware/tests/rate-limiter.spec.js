@@ -1,6 +1,6 @@
 jest.mock("@modules/config.js", () => ({
     settings: { rateLimitMultiplier: 1 },
-    rateLimit: { basePoints: 60, durationSeconds: 60 },
+    rateLimit: { enabled: true, basePoints: 60, durationSeconds: 60 },
 }));
 
 jest.mock("@services/api-key-service", () => ({

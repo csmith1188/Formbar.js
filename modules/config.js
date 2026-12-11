@@ -88,12 +88,14 @@ function getConfig() {
 
         // Rate limiter defaults (can be overridden via env)
         rateLimit: {
+            enabled: envFlag("RATE_LIMIT_ENABLED"),
             basePoints: parseInt(process.env.RATE_LIMIT_BASE_POINTS, 10) || 20000, // Base points applied before multiplier (default: 20000 requests)
             durationSeconds: parseInt(process.env.RATE_LIMIT_DURATION_SECONDS, 10) || 900, // Window duration in seconds (default: 15m)
         },
 
         // Rate limit for digipogs setitngs
         digipogRateLimit: {
+            enabled: envFlag("DIGIPOG_RATE_LIMIT_ENABLED"),
             maxAttempts: parseInt(process.env.DIGIPOG_RATE_LIMIT_MAX_ATTEMPTS, 10) || 50,
             lockoutDuration: parseInt(process.env.DIGIPOG_RATE_LIMIT_LOCKOUT_DURATION, 10) || 90 * 1000, // 1.5 minutes in milliseconds
             attemptWindow: parseInt(process.env.DIGIPOG_RATE_LIMIT_ATTEMPT_WINDOW, 10) || 5 * 60 * 1000, // 5 minute sliding window

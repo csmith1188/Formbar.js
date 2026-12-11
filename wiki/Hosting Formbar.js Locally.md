@@ -155,6 +155,12 @@ MICROSOFT_OIDC_TENANT_ID=''
 
 # Rate limiting controls
 
+# RATE_LIMIT_ENABLED - Enable HTTP/socket request rate limiting (default: false).
+RATE_LIMIT_ENABLED='false'
+
+# DIGIPOG_RATE_LIMIT_ENABLED - Enable digipog transfer rate limiting (default: false).
+DIGIPOG_RATE_LIMIT_ENABLED='false'
+
 # RATE_LIMIT_MULTIPLIER - Scales all per-user request limits (guests, students, teachers).
 #   Default: 1 (no change).
 RATE_LIMIT_MULTIPLIER='1'

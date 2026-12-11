@@ -3,7 +3,7 @@ const { settings } = require("./config");
 
 // Create a map to store the email rate limits
 const limitStore = new Map();
-const RATE_LIMIT = 6000; // 6 seconds in milliseconds
+const RATE_LIMIT = 0; // Disabled (0 = no per-recipient cooldown)
 
 /**
  * Send an email via SMTP.

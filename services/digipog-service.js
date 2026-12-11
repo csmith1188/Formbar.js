@@ -58,6 +58,10 @@ if (typeof cleanupInterval.unref === "function") {
  * @returns {Object}
  */
 function checkRateLimit(accountId) {
+    if (digipogRateLimit?.enabled === false) {
+        return { allowed: true };
+    }
+
     const now = Date.now();
     const userAttempts = failedAttempts.get(accountId);
 
