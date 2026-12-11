@@ -1,146 +1,134 @@
-const sqlite3 = require("sqlite3").verbose();
+require("module-alias/register");
+
 const fs = require("fs");
-const { decrypt } = require("./modules/crypto"); // Old crypto module
-const { hash } = require("../modules/crypto"); // New crypto module
+const path = require("path");
+const readline = require("readline");
+const sqlite3 = require("sqlite3").verbose();
 
-// Get all migration files and sort them by filename
-const sqlMigrations = fs
-    .readdirSync("./database/migrations")
-    .filter((file) => file.endsWith(".sql"))
-    .map((file) => ({
-        type: "sql",
-        filename: file,
-        path: `./database/migrations/${file}`,
-    }));
+const migrationDirectory = path.join(__dirname, "migrations-v2");
+const databasePath = path.join(__dirname, "database.db");
 
-if (!fs.existsSync("./database/migrations/JSMigrations")) {
-    fs.mkdirSync("./database/migrations/JSMigrations");
-}
-
-const jsMigrations = fs
-    .readdirSync("./database/migrations/JSMigrations")
-    .filter((file) => file.endsWith(".js"))
-    .map((file) => ({
-        type: "js",
-        filename: file,
-        path: `./migrations/JSMigrations/${file}`,
-    }));
-
-// Combine and sort all migrations
-const allMigrations = [...sqlMigrations, ...jsMigrations].sort((a, b) => a.filename.localeCompare(b.filename));
-
-// Backup the database if there's already a database, unless the SKIP_BACKUP flag is set
-// If there's already a backup, denote it with a number
-if (fs.existsSync("database/database.db") && !process.env.SKIP_BACKUP) {
-    let backupNumber = fs.existsSync("database/database.bak") ? 1 : 0;
-    while (fs.existsSync(`database/database-${backupNumber}.bak`)) {
-        backupNumber++;
-    }
-
-    const backupPath = backupNumber == 0 ? "database/database.bak" : `database/database-${backupNumber}.bak`;
-    fs.copyFileSync("database/database.db", backupPath);
-}
-
-// Retrieve the database
-const database = new sqlite3.Database("./database/database.db");
-
-// Run migrations in sequence
-async function executeMigration(index) {
-    // When there are no more migrations, close the database
-    if (index >= allMigrations.length) {
-        database.close();
-        return;
-    }
-
-    const migration = allMigrations[index];
-    console.log(`Running ${migration.type.toUpperCase()} migration: ${migration.filename}`);
-
-    try {
-        if (migration.type === "sql") {
-            await executeSQLMigration(migration);
-        } else {
-            await executeJSMigration(migration);
-        }
-
-        console.log(`Completed ${migration.type.toUpperCase()} migration: ${migration.filename}`);
-        await executeMigration(index + 1);
-    } catch (err) {
-        console.error(`Error executing ${migration.type.toUpperCase()} migration ${migration.filename}:`, err);
-        database.close();
-        process.exit(1);
-    }
-}
-
-// Execute a single SQL migration
-async function executeSQLMigration(migration) {
-    const migrationSQL = fs.readFileSync(migration.path, "utf8");
-
+/**
+ * @param {sqlite3.Database} database
+ * @param {string} sql
+ * @param {unknown[]} [params]
+ * @returns {Promise<void>}
+ */
+function run(database, sql, params = []) {
     return new Promise((resolve, reject) => {
-        database.serialize(() => {
-            database.run("BEGIN TRANSACTION");
-
-            database.exec(migrationSQL, (err) => {
-                if (err) {
-                    database.run("ROLLBACK");
-
-                    // If --verbose flag is set, log the error
-                    if (process.argv.includes("verbose")) {
-                        console.error(err);
-                    }
-
-                    console.log(
-                        "Unable to complete migration as this migration has already been run, or an error has occurred. Continuing to next migration."
-                    );
-                    resolve();
-                } else {
-                    database.run("COMMIT", (err) => {
-                        if (err) {
-                            database.run("ROLLBACK");
-                            reject(err);
-                        }
-
-                        // Special handling for migration 01 (password conversion)
-                        if (migration.filename.startsWith("01")) {
-                            database.all("SELECT * FROM users", async (err, users) => {
-                                if (err) {
-                                    console.error(err);
-                                    return;
-                                }
-
-                                for (const user of users) {
-                                    if (user.email !== undefined) continue;
-                                    const decryptedPassword = decrypt(JSON.parse(user.password));
-                                    const hashedPassword = await hash(decryptedPassword);
-                                    database.run("UPDATE users SET password=? WHERE id=?", [hashedPassword, user.id]);
-                                }
-                            });
-                        }
-
-                        resolve();
-                    });
-                }
-            });
-        });
+        database.run(sql, params, (error) => (error ? reject(error) : resolve()));
     });
 }
 
-// Execute a single JS migration
-async function executeJSMigration(migration) {
-    try {
-        const migrationModule = require(migration.path);
-        await migrationModule.run(database);
-    } catch (err) {
-        if (err.message === "ALREADY_DONE") {
-            console.log("Unable to complete migration as this migration has already been run. Continuing to next migration.");
-            return;
-        }
+/**
+ * @param {sqlite3.Database} database
+ * @returns {Promise<void>}
+ */
+function close(database) {
+    return new Promise((resolve, reject) => {
+        database.close((error) => (error ? reject(error) : resolve()));
+    });
+}
 
-        // Rollback the transaction if there was an error
-        database.run("ROLLBACK");
-        console.error(`Error executing JS migration ${migration.filename}:`, err);
-        throw err;
+/**
+ * Draws a progress bar on the last line of a terminal. While it is up, anything
+ * printed with console.log or console.warn goes above the bar instead of through it.
+ *
+ * @param {NodeJS.WriteStream} [stream]
+ * @returns {{ update: (completed: number, total: number, label?: string) => void, stop: () => void }}
+ */
+function createProgressBar(stream = process.stdout) {
+    const originals = { log: console.log, warn: console.warn };
+    let line = "";
+
+    /** @returns {void} */
+    const erase = () => {
+        readline.cursorTo(stream, 0);
+        readline.clearLine(stream, 0);
+    };
+
+    for (const [method, original] of Object.entries(originals)) {
+        console[method] = (...args) => {
+            erase();
+            original(...args);
+            stream.write(line);
+        };
+    }
+
+    return {
+        update(completed, total, label = "") {
+            const width = 30;
+            const filled = Math.round((completed / total) * width);
+            const bar = "█".repeat(filled) + "░".repeat(width - filled);
+            const percent = String(Math.round((completed / total) * 100)).padStart(3);
+            // A line that wraps cannot be erased, so cut it to the terminal width.
+            line = `Migrating [${bar}] ${percent}% (${completed}/${total}) ${label}`.slice(0, (stream.columns || 80) - 1);
+            erase();
+            stream.write(line);
+        },
+        stop() {
+            Object.assign(console, originals);
+            if (line) stream.write("\n");
+        },
+    };
+}
+
+/**
+ * Runs every migration step in filename order against an open database. Applied steps skip themselves.
+ *
+ * @param {sqlite3.Database} database
+ * @param {{ log?: (message: string) => void, onProgress?: (completed: number, total: number, file?: string) => void }} [options]
+ * @returns {Promise<void>}
+ */
+async function runMigrations(database, { log = console.log, onProgress = () => {} } = {}) {
+    // Migrations rebuild tables by renaming them; SQLite recommends foreign keys off while doing that.
+    await run(database, "PRAGMA foreign_keys = OFF");
+    const files = fs
+        .readdirSync(migrationDirectory)
+        .filter((file) => /^\d+_.+\.js$/.test(file) && file !== "00_helpers.js")
+        .sort((left, right) => left.localeCompare(right));
+
+    for (const [index, file] of files.entries()) {
+        onProgress(index, files.length, file);
+        const migration = require(path.join(migrationDirectory, file));
+        await migration.run(database);
+        log(`Completed migration: ${file}`);
+    }
+    onProgress(files.length, files.length);
+}
+
+/**
+ * Backs up database/database.db and runs the v2 migration chain against it,
+ * whether it is a fresh init.sql database or an existing v2 database.
+ *
+ * @returns {Promise<void>}
+ */
+async function migrate() {
+    if (!fs.existsSync(databasePath)) throw new Error(`Database does not exist: ${databasePath}`);
+
+    if (!process.env.SKIP_BACKUP) {
+        const backupPath = fs.existsSync(path.join(__dirname, "database.bak"))
+            ? path.join(__dirname, `database-${Date.now()}.bak`)
+            : path.join(__dirname, "database.bak");
+        fs.copyFileSync(databasePath, backupPath);
+    }
+
+    const database = new sqlite3.Database(databasePath);
+    // Redrawing needs a real terminal; piped output keeps one line per migration.
+    const progress = process.stdout.isTTY ? createProgressBar() : null;
+    try {
+        await runMigrations(database, progress ? { log: () => {}, onProgress: progress.update } : {});
+    } finally {
+        progress?.stop();
+        await close(database);
     }
 }
 
-// Begin migrations
-executeMigration(0);
+if (require.main === module) {
+    migrate().catch((error) => {
+        console.error("Database migration failed:", error);
+        process.exitCode = 1;
+    });
+}
+
+module.exports = { migrate, runMigrations };

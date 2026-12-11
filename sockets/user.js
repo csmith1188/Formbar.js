@@ -1,21 +1,19 @@
-const { logger } = require("../modules/logger");
-const { logout } = require("../modules/user/userSession");
+const { logout } = require("@services/user-service");
+const { handleSocketError } = require("@modules/socket-error-handler");
+const { SCOPES } = require("@modules/permissions");
+const { onSocketEvent, hasScope } = require("@modules/socket-event-middleware");
 
 module.exports = {
     run(socket, socketUpdates) {
-        socket.on("getOwnedClasses", (email) => {
-            logger.log("info", `[getOwnedClasses] ip=(${socket.handshake.address}) session=(${JSON.stringify(socket.request.session)})`);
-            logger.log("info", `[getOwnedClasses] email=(${email})`);
-
+        onSocketEvent(socket, "getOwnedClasses", hasScope(SCOPES.GLOBAL.CLASS.CREATE), async (socketContext, email) => {
             socketUpdates.getOwnedClasses(email);
         });
 
         socket.on("logout", () => {
             try {
-                logger.log("info", `[logout] ip=(${socket.handshake.address}) session=(${JSON.stringify(socket.request.session)})`);
                 logout(socket);
             } catch (err) {
-                logger.log("error", err.stack);
+                handleSocketError(err, socket, "logout");
             }
         });
     },

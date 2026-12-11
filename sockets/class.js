@@ -1,38 +1,35 @@
-const { classInformation } = require("../modules/class/classroom");
-const { database, dbRun } = require("../modules/database");
-const { logger } = require("../modules/logger");
-const { advancedEmitToClass, setClassOfApiSockets, emitToUser } = require("../modules/socketUpdates");
-const { generateKey } = require("../modules/util");
-const { io } = require("../modules/webServer");
-const { startClass, endClass, leaveClass, leaveRoom, isClassActive, joinRoom, joinClass } = require("../modules/class/class");
-const { getEmailFromId, getIdFromEmail } = require("../modules/student");
-const { BANNED_PERMISSIONS } = require("../modules/permissions");
-const { classKickStudents, classKickStudent } = require("../modules/class/kick");
+const { classStateStore } = require("@services/classroom-service");
+const { advancedEmitToClass, setClassOfApiSockets } = require("@services/socket-updates-service");
+const {
+    startClass,
+    endClass,
+    leaveClass,
+    isClassActive,
+    joinClass,
+    classKickStudent,
+    classKickStudents,
+    updateClassSetting,
+    regenerateClassCode,
+    clearVotesFromExcludedStudents,
+} = require("@services/class-service");
+const { enrollInClass, unenrollFromClass, deleteClassroom, setClassroomBanStatus } = require("@services/class-membership-service");
+const { getIdFromEmail } = require("@services/student-service");
+const { handleSocketError } = require("@modules/socket-error-handler");
+const { SCOPES } = require("@modules/permissions");
+const { onSocketEvent, hasScope, hasClassScope } = require("@modules/socket-event-middleware");
 
 module.exports = {
     run(socket, socketUpdates) {
         // Starts a classroom session
-        socket.on("startClass", () => {
-            try {
-                const email = socket.request.session.email;
-                const classId = classInformation.users[email].activeClass;
-                startClass(classId);
-            } catch (err) {
-                logger.log("error", err.stack);
-                socket.emit("startClass", "There was a server error. Please try again");
-            }
+        onSocketEvent(socket, "startClass", hasClassScope(SCOPES.CLASS.SESSION.START), async (socketContext) => {
+            const classId = await socketContext.resolveClassId();
+            await startClass(classId);
         });
 
         // Ends a classroom session
-        socket.on("endClass", () => {
-            try {
-                const email = socket.request.session.email;
-                const classId = classInformation.users[email].activeClass;
-                endClass(classId, socket.request.session);
-            } catch (err) {
-                logger.log("error", err.stack);
-                socket.emit("startClass", "There was a server error. Please try again");
-            }
+        onSocketEvent(socket, "endClass", hasClassScope(SCOPES.CLASS.SESSION.END), async (socketContext) => {
+            const classId = await socketContext.resolveClassId();
+            await endClass(classId, socketContext.session);
         });
 
         // Join a classroom session
@@ -40,34 +37,48 @@ module.exports = {
             await joinClass(socket.request.session, classId);
         });
 
-        // Joins a classroom
+        // Enrolls in a classroom by code
         socket.on("joinRoom", async (classCode) => {
-            joinRoom(socket.request.session, classCode);
+            try {
+                await enrollInClass(socket.request.session, classCode);
+            } catch (err) {
+                handleSocketError(err, socket, "joinRoom", "There was a server error. Please try again");
+            }
         });
 
         /**
          * Leaves the classroom session
          * The user is still associated with the class, but they're not active in it
          */
-        socket.on("leaveClass", () => {
-            leaveClass(socket.request.session);
+        socket.on("leaveClass", async () => {
+            try {
+                await leaveClass(socket.request.session, socket.request.session.classId);
+            } catch (err) {
+                handleSocketError(err, socket, "leaveClass", "There was a server error. Please try again");
+            }
         });
 
         /**
-         * Leaves the classroom entirely
-         * The user is no longer associated with the class
+         * Permanently unenrolls the user from the classroom.
+         * The user is no longer associated with the class.
          */
         socket.on("leaveRoom", async () => {
-            await leaveRoom(socket.request.session);
+            try {
+                await unenrollFromClass(socket.request.session, socket.request.session.classId);
+            } catch (err) {
+                handleSocketError(err, socket, "leaveRoom", "There was a server error. Please try again");
+            }
         });
 
         socket.on("getActiveClass", () => {
             try {
                 const api = socket.request.session.api;
-                logger.log("info", `[getActiveClass] ip=(${socket.handshake.address}) session=(${JSON.stringify(socket.request.session)})`);
+                if (!api) {
+                    return;
+                }
 
-                for (const email in classInformation.users) {
-                    const user = classInformation.users[email];
+                for (const email in classStateStore.getAllUsers()) {
+                    const user = classStateStore.getAllUsers()[email];
                     if (user.API == api) {
                         setClassOfApiSockets(api, user.activeClass);
                         return;
@@ -77,96 +88,31 @@ module.exports = {
                 // If no class is found, set the class to null
                 setClassOfApiSockets(api, null);
             } catch (err) {
-                logger.log("error", err.stack);
+                handleSocketError(err, socket, "getActiveClass");
             }
         });
-
-        /**
-         * Helper function to clear poll votes from excluded students
-         * @param {string} classId - The class ID
-         */
-        function clearVotesFromExcludedStudents(classId) {
-            const { GUEST_PERMISSIONS, MOD_PERMISSIONS, TEACHER_PERMISSIONS } = require("../modules/permissions");
-            const classData = classInformation.classrooms[classId];
-            if (!classData) return;
-
-            // Get the list of excluded students using the same logic as sortStudentsInPoll
-            const excludedEmails = [];
-
-            for (const student of Object.values(classData.students)) {
-                let shouldExclude = false;
-
-                // Check if excluded by checkbox (excludedRespondents stores student IDs)
-                if (classData.poll && classData.poll.excludedRespondents && classData.poll.excludedRespondents.includes(student.id)) {
-                    shouldExclude = true;
-                }
-
-                // Check if they have the Excluded tag
-                if (student.tags && student.tags.includes("Excluded")) {
-                    shouldExclude = true;
-                }
-
-                // Check exclusion based on class settings for permission levels
-                if (classData.settings && classData.settings.isExcluded) {
-                    if (classData.settings.isExcluded.guests && student.permissions == GUEST_PERMISSIONS) {
-                        shouldExclude = true;
-                    }
-                    if (classData.settings.isExcluded.mods && student.classPermissions == MOD_PERMISSIONS) {
-                        shouldExclude = true;
-                    }
-                    if (classData.settings.isExcluded.teachers && student.classPermissions == TEACHER_PERMISSIONS) {
-                        shouldExclude = true;
-                    }
-                }
-
-                // Check if on break
-                if (student.break === true) {
-                    shouldExclude = true;
-                }
-
-                // Check if offline or is a teacher
-                if ((student.tags && student.tags.includes("Offline")) || student.classPermissions >= TEACHER_PERMISSIONS) {
-                    shouldExclude = true;
-                }
-
-                if (shouldExclude) {
-                    excludedEmails.push(student.email);
-                }
-            }
-
-            // Clear votes for all excluded students
-            for (const email of excludedEmails) {
-                const student = classData.students[email];
-                if (student && student.pollRes) {
-                    student.pollRes.buttonRes = "";
-                    student.pollRes.textRes = "";
-                    student.pollRes.date = null;
-                }
-            }
-        }
 
         /**
          * Sets a setting for the classroom
          * @param {string} setting - A string representing the setting to change.
          * @param {string} value - The value to set the setting to.
          */
-        socket.on("setClassSetting", async (setting, value) => {
+        onSocketEvent(socket, "setClassSetting", hasClassScope(SCOPES.CLASS.SESSION.SETTINGS), async (socketContext, setting, value) => {
             try {
-                const classId = socket.request.session.classId;
+                const classId = await socketContext.resolveClassId();
+                const classSettings =
+                    setting && typeof setting === "object" && !Array.isArray(setting)
+                        ? setting
+                        : {
+                            [setting]: value,
+                        };
 
-                // Update the setting in the classInformation and in the database
-                classInformation.classrooms[classId].settings[setting] = value;
-                await dbRun("UPDATE classroom SET settings=? WHERE id=?", [JSON.stringify(classInformation.classrooms[classId].settings), classId]);
-
-                // If the isExcluded setting changed, clear votes from newly excluded students
-                if (setting === "isExcluded") {
-                    clearVotesFromExcludedStudents(classId);
-                }
+                await updateClassSetting(classId, classSettings);
 
                 // Trigger a class update to sync all clients
                 socketUpdates.classUpdate(classId);
             } catch (err) {
-                logger.log("error", err.stack);
+                handleSocketError(err, socket, "setClassSetting");
             }
         });
 
@@ -174,37 +120,24 @@ module.exports = {
          * Checks if the class the user is currently in is active
          * Returns true or false on the same event
          */
-        socket.on("isClassActive", () => {
+        onSocketEvent(socket, "isClassActive", hasClassScope(SCOPES.CLASS.SESSION.SETTINGS), async (socketContext) => {
             try {
-                logger.log("info", `[isClassActive] ip=(${socket.handshake.address}) session=(${JSON.stringify(socket.request.session)})`);
-
-                const isActive = isClassActive(socket.request.session.classId);
+                const isActive = isClassActive(await socketContext.resolveClassId());
                 socket.emit("isClassActive", isActive);
             } catch (err) {
-                logger.log("error", err.stack);
+                handleSocketError(err, socket, "isClassActive");
             }
         });
 
         // Regenerates the class code for the classroom in the teacher's session
-        socket.on("regenerateClassCode", () => {
+        onSocketEvent(socket, "regenerateClassCode", hasClassScope(SCOPES.CLASS.SESSION.REGENERATE_CODE), async (socketContext) => {
             try {
-                // Generate a new class code
-                const accessCode = generateKey(4);
+                const classId = await socketContext.resolveClassId();
 
-                // Update the class code in the database
-                database.run("UPDATE classroom SET key=? WHERE id=?", [accessCode, socket.request.session.classId], (err) => {
-                    try {
-                        if (err) throw err;
-
-                        // Update the class code in the class information, session, then refresh the page
-                        classInformation.classrooms[socket.request.session.classId].key = accessCode;
-                        socket.emit("reload");
-                    } catch (err) {
-                        logger.log("error", err.stack);
-                    }
-                });
+                await regenerateClassCode(classId);
+                socket.emit("reload");
             } catch (err) {
-                logger.log("error", err.stack);
+                handleSocketError(err, socket, "regenerateClassCode");
             }
         });
 
@@ -212,30 +145,14 @@ module.exports = {
          * Changes the class name
          * @param {string} name - The new name of the class.
          */
-        socket.on("changeClassName", (name) => {
+        onSocketEvent(socket, "changeClassName", hasClassScope(SCOPES.CLASS.SESSION.RENAME), async (socketContext, name) => {
             try {
-                logger.log("info", `[changeClassName] ip=(${socket.handshake.address}) session=(${JSON.stringify(socket.request.session)})`);
-                if (!name) {
-                    socket.emit("message", "Class name cannot be empty.");
-                    return;
-                }
-
-                // Update the class name in the database
-                database.run("UPDATE classroom SET name=? WHERE id=?", [name, socket.request.session.classId], (err) => {
-                    try {
-                        if (err) throw err;
-
-                        // Update the class name in the class information
-                        classInformation.classrooms[socket.request.session.classId].className = name;
-                        socket.emit("changeClassName", name);
-                        socket.emit("message", "Class name updated.");
-                    } catch (err) {
-                        logger.log("error", err.stack);
-                        socket.emit("message", "There was a server error try again.");
-                    }
-                });
+                const classId = await socketContext.resolveClassId();
+                await updateClassSetting(classId, { name });
+                socket.emit("changeClassName", classStateStore.getClassroom(classId)?.className || name);
+                socket.emit("message", "Class name updated.");
             } catch (err) {
-                logger.log("error", err.stack);
+                handleSocketError(err, socket, "changeClassName");
             }
         });
 
@@ -243,32 +160,12 @@ module.exports = {
          * Deletes a classroom
          * @param {string} classId - The ID of the classroom to delete.
          */
-        socket.on("deleteClass", (classId) => {
+        onSocketEvent(socket, "deleteClass", hasScope(SCOPES.GLOBAL.CLASS.DELETE), async (socketContext, classId) => {
             try {
-                logger.log("info", `[deleteClass] ip=(${socket.handshake.address}) session=(${JSON.stringify(socket.request.session)})`);
-                logger.log("info", `[deleteClass] classId=(${classId})`);
-
-                database.get("SELECT * FROM classroom WHERE id=?", classId, (err, classroom) => {
-                    try {
-                        if (err) throw err;
-
-                        if (classroom) {
-                            if (classInformation.classrooms[classId]) {
-                                socketUpdates.endClass(classroom.key, classroom.id);
-                            }
-
-                            database.run("DELETE FROM classroom WHERE id=?", classroom.id);
-                            database.run("DELETE FROM classusers WHERE classId=?", classroom.id);
-                            database.run("DELETE FROM poll_history WHERE class=?", classroom.id);
-                        }
-
-                        socketUpdates.getOwnedClasses(socket.request.session.email);
-                    } catch (err) {
-                        logger.log("error", err.stack);
-                    }
-                });
+                await deleteClassroom(classId);
+                socketUpdates.getOwnedClasses(socketContext.session.email);
             } catch (err) {
-                logger.log("error", err.stack);
+                handleSocketError(err, socket, "deleteClass");
             }
         });
 
@@ -276,16 +173,14 @@ module.exports = {
          * Kicks a user from the classroom
          * @param {string} email - The email of the user to kick.
          */
-        socket.on("classKickStudent", (email) => {
+        onSocketEvent(socket, "classKickStudent", hasClassScope(SCOPES.CLASS.STUDENTS.KICK), async (socketContext, email) => {
             try {
-                logger.log("info", `[classKickUser] ip=(${socket.handshake.address}) session=(${JSON.stringify(socket.request.session)})`);
-                logger.log("info", `[classKickUser] email=(${email})`);
-
-                const classId = socket.request.session.classId;
-                classKickStudent(email, classId);
+                const classId = await socketContext.resolveClassId();
+                const userId = await getIdFromEmail(email);
+                await classKickStudent(userId, classId);
                 advancedEmitToClass("leaveSound", classId, {});
             } catch (err) {
-                logger.log("error", err.stack);
+                handleSocketError(err, socket, "classKickStudent");
             }
         });
 
@@ -294,226 +189,88 @@ module.exports = {
          * The student will appear as offline on the teacher's page but can rejoin the session.
          * @param {number} userId - The ID of the user to remove from the session.
          */
-        socket.on("classRemoveFromSession", (userId) => {
+        onSocketEvent(socket, "classRemoveFromSession", hasClassScope(SCOPES.CLASS.STUDENTS.KICK), async (socketContext, userId) => {
             try {
-                logger.log("info", `[classRemoveFromSession] ip=(${socket.handshake.address}) session=(${JSON.stringify(socket.request.session)})`);
-                logger.log("info", `[classRemoveFromSession] userId=(${userId})`);
-
-                const classId = socket.request.session.classId;
-                classKickStudent(userId, classId, { exitRoom: false, ban: false });
+                const classId = await socketContext.resolveClassId();
+                if (classId) await classKickStudent(userId, classId, { exitRoom: false, ban: false });
+                socketUpdates.classUpdate(classId);
             } catch (err) {
-                logger.log("error", err.stack);
+                handleSocketError(err, socket, "classRemoveFromSession");
             }
         });
 
         // Removes all students from the class
-        socket.on("classKickStudents", () => {
+        onSocketEvent(socket, "classKickStudents", hasClassScope(SCOPES.CLASS.STUDENTS.KICK), async (socketContext) => {
             try {
-                logger.log("info", `[classKickStudents] ip=(${socket.handshake.address}) session=(${JSON.stringify(socket.request.session)})`);
-
-                const classId = socket.request.session.classId;
-                classKickStudents(classId);
+                const classId = await socketContext.resolveClassId();
+                await classKickStudents(classId);
 
                 socketUpdates.classUpdate(classId);
                 advancedEmitToClass("kickStudentsSound", classId, { api: true });
             } catch (err) {
-                logger.log("error", err.stack);
+                handleSocketError(err, socket, "classKickStudents");
             }
         });
 
         /**
          * Bans a user from the classroom
-         * @param {string} email - The email of the user to ban.
+         * @param {string} id - The ID of the user to ban.
          */
-        socket.on("classBanUser", (email) => {
+        onSocketEvent(socket, "classBanUser", hasClassScope(SCOPES.CLASS.STUDENTS.BAN), async (socketContext, id) => {
             try {
-                logger.log("info", `[ban] ip=(${socket.handshake.address}) session=(${JSON.stringify(socket.request.session)})`);
-                logger.log("info", `[ban] user=(${email})`);
-
-                let classId = socket.request.session.classId;
-                logger.log("info", `[ban] classId=(${classId})`);
+                const classId = await socketContext.resolveClassId();
 
                 if (!classId) {
-                    logger.log("info", "[ban] The user is not in a class.");
                     socket.emit("message", "You are not in a class");
                     return;
                 }
 
-                if (!email) {
-                    logger.log("critical", "[ban] No email provided.");
-                    socket.emit("message", "No email provided. (Please contact the programmer)");
+                if (!id) {
+                    socket.emit("message", "No user ID provided. (Please contact the programmer)");
                     return;
                 }
 
-                database.run(
-                    "UPDATE classusers SET permissions = 0 WHERE classId = ? AND studentId = (SELECT id FROM users WHERE email=?)",
-                    [classId, email],
-                    (err) => {
-                        try {
-                            if (err) throw err;
-
-                            if (classInformation.classrooms[socket.request.session.classId].students[email]) {
-                                classInformation.classrooms[socket.request.session.classId].students[email].classPermissions = 0;
-                            }
-
-                            classKickStudent(email, classId);
-                            socketUpdates.classBannedUsersUpdate();
-                            socketUpdates.classUpdate();
-                            socket.emit("message", `Banned ${email}`);
-                        } catch (err) {
-                            logger.log("error", err.stack);
-                            socket.emit("message", "There was a server error try again.");
-                        }
-                    }
-                );
+                await setClassroomBanStatus(classId, id, true);
+                socketUpdates.classBannedUsersUpdate();
+                socketUpdates.classUpdate(classId);
+                socket.emit("message", `Banned ${id}`);
             } catch (err) {
-                logger.log("error", err.stack);
-                socket.emit("message", "There was a server error try again.");
+                handleSocketError(err, socket, "classBanUser", "There was a server error try again.");
             }
         });
 
         /**
          * Unbans a user from the classroom
-         * @param {string} email - The email of the user to unban.
+         * @param {string} id - The ID of the user to unban.
          */
-        socket.on("classUnbanUser", (email) => {
+        onSocketEvent(socket, "classUnbanUser", hasClassScope(SCOPES.CLASS.STUDENTS.BAN), async (socketContext, id) => {
             try {
-                logger.log("info", `[unban] ip=(${socket.handshake.address}) session=(${JSON.stringify(socket.request.session)})`);
-                logger.log("info", `[unban] user=(${email})`);
-
-                let classId = socket.request.session.classId;
-                logger.log("info", `[unban] classId=(${classId})`);
+                const classId = await socketContext.resolveClassId();
 
                 if (!classId) {
-                    logger.log("info", "[unban] The user is not in a class.");
                     socket.emit("message", "You are not in a class");
                     return;
                 }
 
-                if (!email) {
-                    logger.log("critical", "[unban] no email provided.");
-                    socket.emit("message", "No email provided. (Please contact the programmer)");
+                if (!id) {
+                    socket.emit("message", "No user ID provided. (Please contact the programmer)");
                     return;
                 }
 
-                database.run(
-                    "UPDATE classusers SET permissions = 1 WHERE classId = ? AND studentId = (SELECT id FROM users WHERE email=?)",
-                    [classId, email],
-                    (err) => {
-                        try {
-                            if (err) throw err;
-
-                            if (classInformation.classrooms[classId].students[email]) {
-                                classInformation.classrooms[classId].students[email].classPermissions = 1;
-                            }
-
-                            // After unbanning, remove the user from the class so they rejoin fresh next time
-                            getIdFromEmail(email)
-                                .then((userId) => {
-                                    classKickStudent(userId, classId, { exitRoom: true, ban: false });
-                                    socketUpdates.classUpdate();
-                                })
-                                .catch(() => {});
-
-                            socketUpdates.classBannedUsersUpdate();
-                            socket.emit("message", `Unbanned ${email}`);
-                        } catch (err) {
-                            logger.log("error", err.stack);
-                            socket.emit("message", "There was a server error try again.");
-                        }
-                    }
-                );
-            } catch (err) {
-                logger.log("error", err.stack);
-                socket.emit("message", "There was a server error try again.");
-            }
-        });
-
-        /**
-         * Changes permission of user. Takes which user and the new permission level
-         * @param {string} email - The email of the user to change permissions for.
-         * @param {number} newPerm - The new permission level to set.
-         */
-        socket.on("classPermChange", async (userId, newPerm) => {
-            try {
-                const email = await getEmailFromId(userId);
-                const classId = socket.request.session.classId;
-
-                // Prevent changing the owner's permissions
-                const classroom = classInformation.classrooms[classId];
-                if (classroom.owner == userId) {
-                    socket.emit("message", "You cannot change the permissions of the class owner.");
-                    return;
-                }
-
-                const oldPerm = classInformation.classrooms[classId].students[email].classPermissions || BANNED_PERMISSIONS;
-                logger.log("info", `[classPermChange] ip=(${socket.handshake.address}) session=(${JSON.stringify(socket.request.session)})`);
-                logger.log("info", `[classPermChange] user=(${email}) newPerm=(${newPerm})`);
-
-                // Update the permission in the classInformation and in the database
-                classInformation.classrooms[classId].students[email].classPermissions = newPerm;
-                classInformation.users[email].classPermissions = newPerm;
-                await dbRun("UPDATE classusers SET permissions=? WHERE classId=? AND studentId=?", [
-                    newPerm,
-                    classInformation.classrooms[classId].id,
-                    classInformation.classrooms[classId].students[email].id,
-                ]);
-
-                // If the new permission is BANNED_PERMISSIONS, kick the user from the class and ban them
-                if (newPerm === BANNED_PERMISSIONS) {
-                    classKickStudent(userId, classId, { exitRoom: true, ban: true });
-                    advancedEmitToClass("leaveSound", classId, {});
-                    socketUpdates.classUpdate();
-                    return;
-                }
-
-                // If the student's previous permissions were banned and the new permissions are higher, then
-                // kick them from the class to allow them to rejoin. Await to ensure UI reflects immediately.
-                if (oldPerm === BANNED_PERMISSIONS && newPerm > BANNED_PERMISSIONS) {
-                    await classKickStudent(userId, classId, { exitRoom: true, ban: false });
-                    socketUpdates.classUpdate();
-                    return;
-                }
-
-                logger.log("verbose", `[classPermChange] user=(${JSON.stringify(classInformation.classrooms[classId].students[email])})`);
-
-                // Reload the user's page and update the class
-                io.to(`user-${email}`).emit("reload");
-                socketUpdates.classUpdate();
-            } catch (err) {
-                logger.log("error", err.stack);
-            }
-        });
-
-        /**
-         * Sets the permission settings for the classroom
-         * @param {string} permission - The permission to set.
-         * @param {number} level - The level to set the permission to.
-         * This can be 1, 2, 3, 4, 5 with guest permissions being 1.
-         */
-        socket.on("setClassPermissionSetting", async (permission, level) => {
-            try {
-                logger.log(
-                    "info",
-                    `[setClassPermissionSetting] ip=(${socket.handshake.address}) session=(${JSON.stringify(socket.request.session)})`
-                );
-                logger.log("info", `[setClassPermissionSetting] permission=(${permission}) level=(${level})`);
-
-                const classId = socket.request.session.classId;
-                classInformation.classrooms[classId].permissions[permission] = level;
-                dbRun(`UPDATE class_permissions SET ${permission}=? WHERE classId=?`, [level, classId]).catch((err) => {
-                    logger.log("error", err.stack);
-                });
+                // Remove the Banned role — user reverts to Guest (implicit)
+                await setClassroomBanStatus(classId, id, false);
+                socketUpdates.classBannedUsersUpdate();
                 socketUpdates.classUpdate(classId);
+                socket.emit("message", `Unbanned ${id}`);
             } catch (err) {
-                logger.log("error", err.stack);
+                handleSocketError(err, socket, "classUnbanUser", "There was a server error try again.");
             }
         });
 
-        socket.on("updateExcludedRespondents", (respondants) => {
+        onSocketEvent(socket, "updateExcludedRespondents", hasClassScope(SCOPES.CLASS.STUDENTS.READ), async (socketContext, respondants) => {
             try {
-                const classId = socket.request.session.classId;
-                const classroom = classInformation.classrooms[classId];
+                const classId = await socketContext.resolveClassId();
+                const classroom = classStateStore.getClassroom(classId);
                 if (!Array.isArray(respondants)) return;
 
                 // Contains the list of student IDs who should be excluded from the poll
@@ -525,10 +282,7 @@ module.exports = {
                     const studentId = student.id;
 
                     // If the student doesn't exist, is offline/excluded, or is on break, add them to excluded list
-                    if (
-                        (!student || (student.tags && (student.tags.includes("Offline") || student.tags.includes("Excluded"))) || student.onBreak) &&
-                        !excludedRespondents.includes(studentId)
-                    ) {
+                    if ((!student || student.isOffline || student.onBreak) && !excludedRespondents.includes(studentId)) {
                         excludedRespondents.push(studentId);
                     }
                 }
@@ -541,7 +295,7 @@ module.exports = {
 
                 socketUpdates.classUpdate(classId);
             } catch (err) {
-                logger.log("error", err.stack);
+                handleSocketError(err, socket, "updateExcludedRespondents");
             }
         });
     },

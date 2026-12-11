@@ -1,35 +1,34 @@
+// Support module aliases for importing
+require("module-alias/register");
+
 // Imported modules
 const express = require("express");
+require("express-async-errors"); // To handle async errors in express routes
+
 const session = require("express-session"); // For storing client login data
 const crypto = require("crypto");
 const fs = require("fs");
 require("dotenv").config(); // For environment variables
 
+// If the database does not exist, then prompt the user to initialize it and exit
 if (!fs.existsSync("database/database.db")) {
     console.log('The database file does not exist. Please run "npm run init-db" to initialize the database.');
     return;
 }
 
 // Custom modules
-const { logger } = require("./modules/logger.js");
-const {
-    MANAGER_PERMISSIONS,
-    TEACHER_PERMISSIONS,
-    GUEST_PERMISSIONS,
-    STUDENT_PERMISSIONS,
-    MOD_PERMISSIONS,
-    BANNED_PERMISSIONS,
-} = require("./modules/permissions.js");
-const { classInformation } = require("./modules/class/classroom.js");
+const authentication = require("@middleware/authentication.js");
 const { initSocketRoutes } = require("./sockets/init.js");
-const { app, io, http, getIpAccess } = require("./modules/webServer.js");
-const { settings } = require("./modules/config.js");
-const { lastActivities, INACTIVITY_LIMIT } = require("./sockets/middleware/inactivity");
-const { logout } = require("./modules/user/userSession");
-const authentication = require("./routes/middleware/authentication.js");
+const { app, io, http } = require("@modules/web-server.js");
+const { settings } = require("@modules/config.js");
+const { socketStateStore, INACTIVITY_LIMIT } = require("./sockets/middleware/inactivity");
+const NotFoundError = require("@errors/not-found-error");
+const AuthError = require("@errors/auth-error");
 
-// Set EJS as our view engine
-app.set("view engine", "ejs");
+const { logout } = require("@services/user-service");
+const { createRateLimiter } = require("@middleware/rate-limiter");
+const { ensureFormbarDeveloperPool } = require("@services/bootstrap-service");
+const { parseTrustProxySetting } = require("@modules/proxy-trust");
 
 // Create session for user information to be transferred from page to page
 const sessionMiddleware = session({
@@ -38,60 +37,75 @@ const sessionMiddleware = session({
     saveUninitialized: false, // Forces a session that is new, but not modified, or 'uninitialized' to be saved to the session store
 });
 
+const errorHandlerMiddleware = require("@middleware/error-handler");
+const requestLoggerMiddleware = require("@middleware/request-logger");
+const { initializeAvailableProviders, getAvailableProviders } = require("@modules/oidc");
+
+// Initialize the available providers for logging into Formbar through OAuth
+initializeAvailableProviders().catch((error) => {
+    console.error("Failed to initialize available OIDC providers during startup.", error);
+    process.exit(1);
+});
+
+// Trust the first proxy (nginx) so that req.ip returns the real client IP
+// from the X-Forwarded-For header instead of nginx's loopback address.
+// Without this, all requests appear to come from the same IP and rate limiting
+// is applied globally rather than per-user.
+app.set("trust proxy", parseTrustProxySetting(process.env.TRUST_PROXY));
+
+// Apply logger middleware
+// This should always be applied first so that we can log when anything goes wrong
+app.use(requestLoggerMiddleware);
+
+const rateLimiter = createRateLimiter({ rateLimitMultiplier: settings.rateLimitMultiplier });
+
 // Connect session middleware to express
 app.use(sessionMiddleware);
 
+// Connect rate limiter middleware
+app.use(rateLimiter.httpMiddleware);
+
 // For further uses on this use this link: https://socket.io/how-to/use-with-express-session
 // Uses a middleware function to successfully transmit data between the user and server
-// adds session middle ware to socket.io
+// adds session middleware to socket.io
 io.use((socket, next) => {
     sessionMiddleware(socket.request, socket.request.res || {}, next);
 });
+
+io.use(rateLimiter.socketMiddleware);
 
 // Block socket connections from banned IPs
 io.use((socket, next) => {
     try {
         let ip = socket.handshake.address;
         if (ip && ip.startsWith("::ffff:")) ip = ip.slice(7);
-        if (authentication.checkIPBanned(ip)) {
-            return next(new Error("IP banned"));
+
+        if (!authentication.checkIPAllowed(ip)) {
+            return next(new AuthError("Your IP address is not allowed to access this resource."));
         }
+
         next();
     } catch (err) {
         next(err);
     }
 });
 
-// Allows express to parse requests
 app.use(express.urlencoded({ extended: true }));
 app.use(express.json());
-
-// Use a static folder for web page assets
-app.use(express.static(__dirname + "/static"));
-app.use("/js/chart.js", express.static(__dirname + "/node_modules/chart.js/dist/chart.umd.js"));
-app.use("/js/iro.js", express.static(__dirname + "/node_modules/@jaames/iro/dist/iro.min.js"));
-app.use("/js/floating-ui-core.js", express.static(__dirname + "/node_modules/@floating-ui/core/dist/floating-ui.core.umd.min.js"));
-app.use("/js/floating-ui-dom.js", express.static(__dirname + "/node_modules/@floating-ui/dom/dist/floating-ui.dom.umd.min.js"));
-app.use("/js/monaco-loader.js", express.static(__dirname + "/node_modules/monaco-editor/min/vs/loader.js"));
-app.use("/js/vs", express.static(__dirname + "/node_modules/monaco-editor/min/vs"));
 
 // Begin checking for any users who have not performed any actions for a specified amount of time
 const INACTIVITY_CHECK_TIME = 60000; // 1 Minute
 setInterval(() => {
     const currentTime = Date.now();
-    for (const email of Object.keys(lastActivities)) {
-        const userSockets = lastActivities[email];
-        for (const [socketId, activity] of Object.entries(userSockets)) {
-            // If the socket is already disconnected, just clean up the entry
-            if (!activity.socket || !activity.socket.connected) {
-                delete lastActivities[email][socketId];
-                continue;
-            }
+    for (const email of Object.keys(socketStateStore.getLastActivities())) {
+        const userActivities = socketStateStore.getUserLastActivities(email);
+        if (!userActivities) continue;
 
+        for (const [socketId, activity] of Object.entries(userActivities)) {
             if (currentTime - activity.time > INACTIVITY_LIMIT) {
                 // Check if this is an API socket - API sockets should not timeout
                 let isApiSocket = false;
-                if (activity.socket.rooms) {
+                if (activity.socket && activity.socket.rooms) {
                     for (const room of activity.socket.rooms) {
                         if (room.startsWith("api-")) {
                             isApiSocket = true;
@@ -103,109 +117,141 @@ setInterval(() => {
                 // Only logout non-API sockets
                 if (!isApiSocket) {
                     logout(activity.socket); // Log the user out
-
-                    // Remove only this socket's entry from the lastActivities object
-                    if (lastActivities[email]) {
-                        delete lastActivities[email][socketId];
-                    }
+                    socketStateStore.clearUserLastActivities(email);
                 }
             }
-        }
-
-        // Clean up the email key if all sockets have been removed
-        if (lastActivities[email] && Object.keys(lastActivities[email]).length === 0) {
-            delete lastActivities[email];
         }
     }
 }, INACTIVITY_CHECK_TIME);
 
-const REFRESH_TOKEN_CHECK_TIME = 1000 * 60 * 60; // 1 hour
-authentication.cleanRefreshTokens();
-setInterval(async () => {
-    authentication.cleanRefreshTokens();
-}, REFRESH_TOKEN_CHECK_TIME);
+// @TODO fix
+// const REFRESH_TOKEN_CHECK_TIME = 1000 * 60 * 60; // 1 hour
+// authentication.cleanRefreshTokens();
+// setInterval(async () => {
+//     authentication.cleanRefreshTokens();
+// }, REFRESH_TOKEN_CHECK_TIME);
 
-// Check if an IP is banned
-app.use((req, res, next) => {
-    let ip = req.ip;
-    if (!ip) return next();
-    if (ip.startsWith("::ffff:")) ip = ip.slice(7);
+// Check if the user is ip banned
+// If the user is not ip banned and is on the ip-banned page, redirect them to the home page
+app.use(authentication.isIPBanned);
 
-    // Check if the user is ip banned
-    // If the user is not ip banned and is on the ip-banned page, redirect them to the home page
-    const isIPBanned = authentication.checkIPBanned(ip);
-    if (req.path === "/ip-banned" && isIPBanned) {
-        return next();
-    } else if (req.path === "/ip-banned" && !isIPBanned) {
-        return res.redirect("/");
+function getJSFiles(dir, base = dir) {
+    let results = [];
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+        const full = `${dir}/${entry.name}`;
+        if (entry.isDirectory() && entry.name !== "tests") {
+            results = results.concat(getJSFiles(full, base));
+        } else if (entry.isFile() && entry.name.endsWith(".js") && !entry.name.endsWith(".spec.js")) {
+            results.push(full.slice(base.length + 1)); // relative path from base folder
+        }
     }
+    return results;
+}
 
-    // Redirect to the IP banned page if they are banned
-    if (isIPBanned) {
-        return res.redirect("/ip-banned");
-    }
+const LEGACY_API_WARNING =
+    '299 - "Deprecated API: Non-versioned /api endpoints are deprecated. Use /api/v1 endpoints instead. This compatibility layer will be removed in a future version."';
 
+function attachLegacyApiDeprecationHeaders(req, res, next) {
+    res.setHeader("X-Deprecated", "Use /api/v1 endpoints instead");
+    res.setHeader("Deprecation", "true");
+    res.append("Warning", LEGACY_API_WARNING);
     next();
-});
+}
 
-// Add currentUser and permission constants to all pages
-app.use((req, res, next) => {
-    res.locals = {
-        ...res.locals,
-        MANAGER_PERMISSIONS,
-        TEACHER_PERMISSIONS,
-        MOD_PERMISSIONS,
-        STUDENT_PERMISSIONS,
-        GUEST_PERMISSIONS,
-        BANNED_PERMISSIONS,
-    };
+// This is hacky, but it works, I suppose.
+function rewriteLegacyApiPaths(req, res, next) {
+    req.url = req.url.replace(/^\/me(?=\/|$|\?)/, "/user/me");
+    req.url = req.url.replace(/^\/user\/([^/]+)\/ownedClasses(?=\/|$|\?)/, "/user/$1/classes");
+    next();
+}
 
-    // If the user is in a class, then get the user from the class students list
-    // This ensures that the user data is always up to date
-    if (req.session.classId) {
-        const user = classInformation.classrooms[req.session.classId].students[req.session.email];
-        if (!user) {
-            res.locals.currentUser = classInformation.users[req.session.email];
-            next();
-            return;
+// Import API routes
+const apiVersionFolders = fs.readdirSync("./api");
+for (const apiVersionFolder of apiVersionFolders) {
+    const controllerFolders = fs.readdirSync(`./api/${apiVersionFolder}`).filter((file) => file === "controllers");
+    for (const controllerFolder of controllerFolders) {
+        const router = express.Router();
+
+        const routeFiles = getJSFiles(`./api/${apiVersionFolder}/${controllerFolder}`);
+        const middlewareFiles = routeFiles.filter((routeFile) => routeFile.startsWith("middleware/"));
+        const nonMiddlewareFiles = routeFiles.filter((routeFile) => !routeFile.startsWith("middleware/"));
+
+        for (const routeFile of middlewareFiles) {
+            const registerRoute = require(`./api/${apiVersionFolder}/${controllerFolder}/${routeFile}`);
+            if (typeof registerRoute === "function") {
+                registerRoute(router);
+            }
         }
 
-        classInformation.users[req.session.email] = user;
-        res.locals.currentUser = user;
-    } else {
-        res.locals.currentUser = classInformation.users[req.session.email];
+        for (const routeFile of nonMiddlewareFiles) {
+            const registerRoute = require(`./api/${apiVersionFolder}/${controllerFolder}/${routeFile}`);
+            if (typeof registerRoute === "function") {
+                registerRoute(router);
+            }
+        }
+
+        app.use(`/api/${apiVersionFolder}`, router);
+
+        // Backwards compatibility for legacy non-versioned API paths.
+        if (apiVersionFolder === "v1") {
+            app.use("/api", (req, res, next) => {
+                // Keep /api/v{n} requests exclusively on their versioned mounts.
+                if (/^\/v\d+(?:\/|$)/.test(req.path)) return next();
+
+                attachLegacyApiDeprecationHeaders(req, res, () => {
+                    rewriteLegacyApiPaths(req, res, () => router(req, res, next));
+                });
+            });
+        }
     }
-
-    next();
-});
-
-// Import HTTP routes
-const routeFiles = fs.readdirSync("./routes/").filter((file) => file.endsWith(".js"));
-for (const routeFile of routeFiles) {
-    // Skip for now as it will be handled later
-    if (routeFile == "404.js") {
-        continue;
-    }
-
-    const route = require(`./routes/${routeFile}`);
-    route.run(app);
 }
 
 // Initialize websocket routes
 initSocketRoutes();
 
-// Import 404 error page
-require("./routes/404.js").run(app);
+// 404 handler for undefined routes
+app.use((req, res, next) => {
+    next(new NotFoundError("Resource not found"));
+});
+
+// Error handling middleware
+app.use(errorHandlerMiddleware);
+
+// Start the server
 
 http.listen(settings.port, async () => {
-    Object.assign(authentication.whitelistedIps, await getIpAccess("whitelist"));
-    Object.assign(authentication.blacklistedIps, await getIpAccess("blacklist"));
+    // Ensure that the Formbar Developer Pool exists
+    try {
+        await ensureFormbarDeveloperPool();
+    } catch (err) {
+        console.error("Failed to ensure Formbar Developer Pool exists:", err);
+    }
+
+    try {
+        await authentication.refreshIPAccessCache();
+    } catch (err) {
+        console.error("Failed to initialize IP access cache:", err);
+    }
+
     console.log(`Running on port: ${settings.port}`);
-    if (!settings.emailEnabled) console.log("Email functionality is disabled.");
-    if (!settings.googleOauthEnabled) console.log("Google Oauth functionality is disabled.");
-    if (!settings.emailEnabled || !settings.googleOauthEnabled)
+
+    const availableOIDCProviders = getAvailableProviders();
+    if (!settings.emailEnabled) {
+        console.log("Email functionality is disabled.");
+    }
+
+    if (!availableOIDCProviders.includes("google")) {
+        console.log("Google OAuth is not available. Please configure Google OAuth in the environment variables to enable Google login.");
+    }
+
+    if (!availableOIDCProviders.includes("microsoft")) {
+        console.log("Microsoft OAuth is not available. Please configure Microsoft OAuth in the environment variables to enable Microsoft login.");
+    }
+
+    if (!settings.emailEnabled || availableOIDCProviders.length < 2) {
         console.log(
             'To enable the disabled function(s), follow the related instructions under "Hosting Formbar.js Locally" in the Formbar wiki page at https://github.com/csmith1188/Formbar.js/wiki'
         );
-    logger.log("info", "Start");
+    }
 });

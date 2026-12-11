@@ -1,0 +1,36 @@
+components:
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+          example: "An error occurred"
+
+    UnauthorizedError:
+      type: object
+      properties:
+        error:
+          type: string
+          example: "Unauthorized"
+
+    NotFoundError:
+      type: object
+      properties:
+        error:
+          type: string
+          example: "Resource not found"
+
+    ValidationError:
+      type: object
+      properties:
+        error:
+          type: string
+          example: "Invalid input provided"
+
+    ServerError:
+      type: object
+      properties:
+        error:
+          type: string
+          example: "There was a server error try again."

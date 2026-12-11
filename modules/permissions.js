@@ -1,146 +1,307 @@
-// Permissions range from highest to lowest
-const MANAGER_PERMISSIONS = 5;
-const TEACHER_PERMISSIONS = 4;
-const MOD_PERMISSIONS = 3;
-const STUDENT_PERMISSIONS = 2;
-const GUEST_PERMISSIONS = 1;
-const BANNED_PERMISSIONS = 0;
+const { ROLE_TO_LEVEL, ROLE_NAMES, ROLES } = require("@modules/roles");
+const { SCOPES } = require("@modules/scopes");
+const { getRoleId, getRoleName } = require("@modules/role-reference");
 
-// Permission level needed to access each page along with if it's a class-related page or not
-const PAGE_PERMISSIONS = {
-    controlpanel: { permissions: MOD_PERMISSIONS, classPage: true },
-    student: { permissions: GUEST_PERMISSIONS, classPage: true },
-    virtualbar: { permissions: GUEST_PERMISSIONS, classPage: true },
-    links: { permissions: GUEST_PERMISSIONS, classPage: true },
-    createclass: { permissions: TEACHER_PERMISSIONS, classPage: false },
-    selectclass: { permissions: GUEST_PERMISSIONS, classPage: false },
-    managerpanel: { permissions: MANAGER_PERMISSIONS, classPage: false },
-    downloaddatabase: { permissions: MANAGER_PERMISSIONS, classPage: false },
-    logs: { permissions: MANAGER_PERMISSIONS, classPage: false },
-    profile: { permissions: STUDENT_PERMISSIONS, classPage: false },
-    pools: { permissions: STUDENT_PERMISSIONS, classPage: false },
-    transactions: { permissions: STUDENT_PERMISSIONS, classPage: false },
-};
+const BANNED_PERMISSIONS = ROLE_TO_LEVEL[ROLE_NAMES.BANNED];
+const GUEST_PERMISSIONS = ROLE_TO_LEVEL[ROLE_NAMES.GUEST];
+const STUDENT_PERMISSIONS = ROLE_TO_LEVEL[ROLE_NAMES.STUDENT];
+const MOD_PERMISSIONS = ROLE_TO_LEVEL[ROLE_NAMES.MOD];
+const TEACHER_PERMISSIONS = ROLE_TO_LEVEL[ROLE_NAMES.TEACHER];
+const MANAGER_PERMISSIONS = ROLE_TO_LEVEL[ROLE_NAMES.MANAGER];
 
-const CLASS_PERMISSIONS = {
-    GAMES: "games",
-    CONTROL_POLLS: "controlPoll",
-    MANAGE_STUDENTS: "manageStudents",
-    MANAGE_CLASS: "manageClass",
-    BREAK_AND_HELP: "breakHelp",
-    AUXILIARY: "auxiliary",
-    USER_DEFAULTS: "userDefaults",
-};
+const GLOBAL_STUDENT_SCOPES = [SCOPES.GLOBAL.POOLS.MANAGE, SCOPES.GLOBAL.DIGIPOGS.TRANSFER, SCOPES.GLOBAL.EXCHANGES.ACCEPT, SCOPES.GLOBAL.EXCHANGES.CREATE];
+const GLOBAL_MOD_SCOPES = [SCOPES.GLOBAL.SYSTEM.MODERATE];
+const GLOBAL_TEACHER_SCOPES = [SCOPES.GLOBAL.CLASS.CREATE, SCOPES.GLOBAL.CLASS.DELETE, SCOPES.GLOBAL.DIGIPOGS.REVOKE];
+const GLOBAL_MANAGER_SCOPES = [SCOPES.GLOBAL.SYSTEM.ADMIN, SCOPES.GLOBAL.USERS.MANAGE, SCOPES.GLOBAL.DIGIPOGS.AWARD];
+const GLOBAL_BLOCKED_SCOPES = [SCOPES.GLOBAL.SYSTEM.BLOCKED];
 
-// Defines the default permissions for people in a class
-const DEFAULT_CLASS_PERMISSIONS = {
-    links: MOD_PERMISSIONS, // Control the links page
-    controlPoll: MOD_PERMISSIONS,
-    manageStudents: TEACHER_PERMISSIONS,
-    breakHelp: MOD_PERMISSIONS, // Approve break and help requests
-    manageClass: TEACHER_PERMISSIONS,
-    auxiliary: MOD_PERMISSIONS, // Controls the FormPix lights and sounds
-    userDefaults: GUEST_PERMISSIONS,
-    seePoll: GUEST_PERMISSIONS, // View polls
-    votePoll: STUDENT_PERMISSIONS, // Vote in polls
-};
+const CLASS_STUDENT_SCOPES = [SCOPES.CLASS.POLL.VOTE, SCOPES.CLASS.BREAK.REQUEST, SCOPES.CLASS.HELP.REQUEST, SCOPES.CLASS.TIMER.READ];
+const CLASS_MOD_SCOPES = [
+    SCOPES.CLASS.POLL.CREATE,
+    SCOPES.CLASS.POLL.END,
+    SCOPES.CLASS.POLL.DELETE,
+    SCOPES.CLASS.POLL.SHARE,
+    SCOPES.CLASS.BREAK.APPROVE,
+    SCOPES.CLASS.HELP.APPROVE,
+    SCOPES.CLASS.AUXILIARY.CONTROL,
+    SCOPES.CLASS.LINKS.MANAGE,
+];
+const CLASS_TEACHER_SCOPES = [
+    SCOPES.CLASS.SYSTEM.PANEL_ACCESS,
+    SCOPES.CLASS.STUDENTS.READ,
+    SCOPES.CLASS.STUDENTS.KICK,
+    SCOPES.CLASS.STUDENTS.BAN,
+    SCOPES.CLASS.SESSION.START,
+    SCOPES.CLASS.SESSION.END,
+    SCOPES.CLASS.SESSION.RENAME,
+    SCOPES.CLASS.SESSION.SETTINGS,
+    SCOPES.CLASS.SESSION.REGENERATE_CODE,
+    SCOPES.CLASS.ROLES.READ,
+    SCOPES.CLASS.ROLES.ASSIGN,
+    SCOPES.CLASS.ROLES.MANAGE,
+    SCOPES.CLASS.BREAK.APPROVE,
+    SCOPES.CLASS.BREAK.END,
+    SCOPES.CLASS.HELP.APPROVE,
+    SCOPES.CLASS.TIMER.CONTROL,
+    SCOPES.CLASS.DIGIPOGS.AWARD,
+];
+const CLASS_MANAGER_SCOPES = [SCOPES.CLASS.SYSTEM.ADMIN];
+const CLASS_BLOCKED_SCOPES = [SCOPES.CLASS.SYSTEM.BLOCKED];
 
-// This defines global socket permissions that define who can use each socket event
-const GLOBAL_SOCKET_PERMISSIONS = {
-    deleteClass: TEACHER_PERMISSIONS,
-    getOwnedClasses: TEACHER_PERMISSIONS,
-    logout: GUEST_PERMISSIONS,
-    saveTags: TEACHER_PERMISSIONS,
-    setTags: TEACHER_PERMISSIONS,
-    joinClass: GUEST_PERMISSIONS,
-    joinRoom: GUEST_PERMISSIONS,
-    getActiveClass: GUEST_PERMISSIONS,
-    refreshApiKey: STUDENT_PERMISSIONS,
-    refreshPin: STUDENT_PERMISSIONS,
-    transferDigipogs: STUDENT_PERMISSIONS,
-    transferResponse: STUDENT_PERMISSIONS,
-    awardDigipogs: TEACHER_PERMISSIONS,
-    awardDigipogsResponse: TEACHER_PERMISSIONS,
-    poolCreate: STUDENT_PERMISSIONS,
-    poolCreateResponse: STUDENT_PERMISSIONS,
-    poolDelete: STUDENT_PERMISSIONS,
-    poolDeleteResponse: STUDENT_PERMISSIONS,
-    poolAddMember: STUDENT_PERMISSIONS,
-    poolAddMemberResponse: STUDENT_PERMISSIONS,
-    poolRemoveMember: STUDENT_PERMISSIONS,
-    poolRemoveMemberResponse: STUDENT_PERMISSIONS,
-    poolPayout: STUDENT_PERMISSIONS,
-    poolPayoutResponse: STUDENT_PERMISSIONS,
-};
+/**
+ * Normalize a stored scope field into an array of string scope keys.
+ *
+ * @param {*} value - value.
+ * @returns {*}
+ */
+function parseScopesField(value) {
+    if (Array.isArray(value)) {
+        return value.filter((scope) => typeof scope === "string");
+    }
 
-// This defines socket permissions for the class that define who can use each socket event
-const CLASS_SOCKET_PERMISSIONS = {
-    help: STUDENT_PERMISSIONS,
-    pollResp: STUDENT_PERMISSIONS,
-    requestBreak: STUDENT_PERMISSIONS,
-    endBreak: STUDENT_PERMISSIONS,
-    vbTimer: GUEST_PERMISSIONS,
-    leaveClass: GUEST_PERMISSIONS,
-    leaveRoom: GUEST_PERMISSIONS,
-    classUpdate: GUEST_PERMISSIONS,
-    setClassSetting: TEACHER_PERMISSIONS,
-    setClassPermissionSetting: MANAGER_PERMISSIONS,
-    classPoll: MOD_PERMISSIONS,
-    updatePoll: MOD_PERMISSIONS,
-    timer: TEACHER_PERMISSIONS,
-    timerOn: TEACHER_PERMISSIONS,
-    awardDigipogs: TEACHER_PERMISSIONS,
-    getPreviousPolls: TEACHER_PERMISSIONS,
-    updateExcludedRespondents: TEACHER_PERMISSIONS,
-};
+    if (typeof value !== "string" || !value.trim()) {
+        return [];
+    }
 
-// This associates actions with the permissions of other actions
-// Example: To start a poll, you first need the controlPoll permission
-const CLASS_SOCKET_PERMISSION_MAPPER = {
-    startPoll: "controlPoll",
-    updatePoll: "controlPoll",
-    customPollUpdate: "controlPoll",
-    savePoll: "controlPoll",
-    deletePoll: "controlPoll",
-    setPublicPoll: "controlPoll",
-    sharePollToUser: "controlPoll",
-    removeUserPollShare: "controlPoll",
-    getPollShareIds: "controlPoll",
-    sharePollToClass: "controlPoll",
-    removeClassPollShare: "controlPoll",
-    classPermChange: "manageStudents",
-    classKickStudent: "manageStudents",
-    classKickStudents: "manageStudents",
-    classRemoveFromSession: "manageStudents",
-    approveBreak: "breakHelp",
-    deleteTicket: "breakHelp",
-    startClass: "manageClass",
-    endClass: "manageClass",
-    isClassActive: "manageClass",
-    regenerateClassCode: "manageClass",
-    changeClassName: "manageClass",
-    classBannedUsersUpdate: "manageStudents",
-    classBanUser: "manageStudents",
-    classUnbanUser: "manageStudents",
-    awardDigipogs: "userDefaults",
-};
+    try {
+        const parsed = JSON.parse(value);
+        return Array.isArray(parsed) ? parsed.filter((scope) => typeof scope === "string") : [];
+    } catch {
+        return [];
+    }
+}
+
+/**
+ * Keep only scopes that belong to the requested permission domain.
+ *
+ * @param {*} value - value.
+ * @param {*} domain - domain.
+ * @returns {*}
+ */
+function filterScopesByDomain(value, domain) {
+    const prefix = domain === "global" ? "global." : "class.";
+    return parseScopesField(value).filter((scope) => typeof scope === "string" && scope.startsWith(prefix));
+}
+
+/**
+ * Check whether any candidate scope exists in the resolved scope set.
+ *
+ * @param {*} scopeSet - scopeSet.
+ * @param {*} candidateScopes - candidateScopes.
+ * @returns {boolean}
+ */
+function hasAnyScope(scopeSet, candidateScopes) {
+    return candidateScopes.some((scope) => scopeSet.has(scope));
+}
+
+/**
+ * Normalizes mixed permission inputs into a unique array of scope strings.
+ * Entries may already be scope keys, or may be role-like values that need to be
+ * expanded via {@link getScopesFromRoleLike} for the requested domain.
+ *
+ * @param {Array<string|number|object>} input
+ * @param {{domain?: "global"|"class", availableRoles?: Array<{id: number|string, scopes?: string[]|string}>}} [options={}]
+ * @returns {string[]}
+ */
+function normalizeScopes(input, options = {}) {
+    if (!Array.isArray(input) || input.length === 0) {
+        return [];
+    }
+
+    const domain = options.domain === "global" ? "global" : "class";
+    const prefix = `${domain}.`;
+    const scopes = new Set();
+
+    for (const entry of input) {
+        if (typeof entry === "string" && entry.includes(".")) {
+            if (entry.startsWith(prefix)) {
+                scopes.add(entry);
+            }
+            continue;
+        }
+
+        const entryScopes = getScopesFromRoleLike(entry, domain, options);
+        for (const scope of entryScopes) {
+            scopes.add(scope);
+        }
+    }
+
+    return [...scopes];
+}
+
+/**
+ * Expand a role-like value into the scopes that apply for one domain.
+ *
+ * @param {*} roleLike - roleLike.
+ * @param {*} domain - domain.
+ * @param {*} options - options.
+ * @returns {*}
+ */
+function getScopesFromRoleLike(roleLike, domain, options = {}) {
+    if (!roleLike) {
+        return [];
+    }
+
+    if (roleLike && typeof roleLike === "object" && Object.prototype.hasOwnProperty.call(roleLike, "scopes")) {
+        return filterScopesByDomain(roleLike.scopes, domain);
+    }
+
+    const roleId = getRoleId(roleLike);
+    if (roleId != null && Array.isArray(options.availableRoles)) {
+        const availableRole = options.availableRoles.find((role) => Number(role.id) === Number(roleId));
+        if (availableRole) {
+            return filterScopesByDomain(availableRole.scopes, domain);
+        }
+    }
+
+    const roleName = getRoleName(roleLike);
+    if (roleName && ROLES[roleName]) {
+        return [...(ROLES[roleName][domain] || [])];
+    }
+
+    return [];
+}
+
+/**
+ * Detect whether the global scopes include admin access.
+ *
+ * @param {*} globalScopes - globalScopes.
+ * @returns {boolean}
+ */
+function hasGlobalAdminScope(globalScopes) {
+    const scopeSet = new Set(normalizeScopes(globalScopes, { domain: "global" }));
+    return hasAnyScope(scopeSet, GLOBAL_MANAGER_SCOPES);
+}
+
+/**
+ * Collapse global scopes into the highest matching permission level.
+ *
+ * @param {*} globalScopes - globalScopes.
+ * @returns {*}
+ */
+function computeGlobalPermissionLevel(globalScopes) {
+    const scopeSet = new Set(normalizeScopes(globalScopes, { domain: "global" }));
+
+    if (hasAnyScope(scopeSet, GLOBAL_BLOCKED_SCOPES)) {
+        return BANNED_PERMISSIONS;
+    }
+
+    if (hasAnyScope(scopeSet, GLOBAL_MANAGER_SCOPES)) {
+        return MANAGER_PERMISSIONS;
+    }
+
+    if (hasAnyScope(scopeSet, GLOBAL_TEACHER_SCOPES)) {
+        return TEACHER_PERMISSIONS;
+    }
+
+    if (hasAnyScope(scopeSet, GLOBAL_MOD_SCOPES)) {
+        return MOD_PERMISSIONS;
+    }
+
+    if (hasAnyScope(scopeSet, GLOBAL_STUDENT_SCOPES)) {
+        return STUDENT_PERMISSIONS;
+    }
+
+    return GUEST_PERMISSIONS;
+}
+
+/**
+ * Collapse class scopes into the highest matching class permission level.
+ *
+ * @param {*} classScopes - classScopes.
+ * @param {*} options - options.
+ * @returns {*}
+ */
+function computeClassPermissionLevel(classScopes, options = {}) {
+    const scopeSet = new Set(normalizeScopes(classScopes, { domain: "class" }));
+    const hasOwnerBypass = Boolean(options.isOwner);
+
+    if (hasAnyScope(scopeSet, CLASS_BLOCKED_SCOPES) && !hasOwnerBypass && !hasAnyScope(scopeSet, CLASS_MANAGER_SCOPES)) {
+        return BANNED_PERMISSIONS;
+    }
+
+    if (hasOwnerBypass || hasAnyScope(scopeSet, CLASS_MANAGER_SCOPES)) {
+        return MANAGER_PERMISSIONS;
+    }
+
+    if (hasAnyScope(scopeSet, CLASS_TEACHER_SCOPES)) {
+        return TEACHER_PERMISSIONS;
+    }
+
+    if (hasAnyScope(scopeSet, CLASS_MOD_SCOPES)) {
+        return MOD_PERMISSIONS;
+    }
+
+    if (hasAnyScope(scopeSet, CLASS_STUDENT_SCOPES)) {
+        return STUDENT_PERMISSIONS;
+    }
+
+    return GUEST_PERMISSIONS;
+}
+
+/**
+ * Check whether the resolved global permission meets a minimum level.
+ *
+ * @param {*} globalScopes - globalScopes.
+ * @param {*} minimumLevel - minimumLevel.
+ * @returns {boolean}
+ */
+function hasGlobalPermissionLevel(globalScopes, minimumLevel) {
+    return computeGlobalPermissionLevel(globalScopes) >= minimumLevel;
+}
+
+/**
+ * Check whether the resolved class permission meets a minimum level.
+ *
+ * @param {*} classScopes - classScopes.
+ * @param {*} minimumLevel - minimumLevel.
+ * @param {*} options - options.
+ * @returns {boolean}
+ */
+function hasClassPermissionLevel(classScopes, minimumLevel, options = {}) {
+    return computeClassPermissionLevel(classScopes, options) >= minimumLevel;
+}
+
+/**
+ * Resolve the permission level for the requested domain from mixed input.
+ *
+ * @param {*} input - input.
+ * @param {*} options - options.
+ * @returns {*}
+ */
+function computePermissionLevel(input, options = {}) {
+    const domain = options.domain === "global" ? "global" : "class";
+    const scopes = normalizeScopes(input, options);
+    return domain === "global" ? computeGlobalPermissionLevel(scopes) : computeClassPermissionLevel(scopes, options);
+}
 
 module.exports = {
-    // Permissions
-    MANAGER_PERMISSIONS,
-    TEACHER_PERMISSIONS,
-    MOD_PERMISSIONS,
-    STUDENT_PERMISSIONS,
-    GUEST_PERMISSIONS,
+    SCOPES,
+    normalizeScopes,
+    parseScopesField,
+    filterScopesByDomain,
+    getScopesFromRoleLike,
+    hasGlobalAdminScope,
+    computePermissionLevel,
+    computeGlobalPermissionLevel,
+    computeClassPermissionLevel,
+    hasGlobalPermissionLevel,
+    hasClassPermissionLevel,
+    hasAnyScope,
+    GLOBAL_STUDENT_SCOPES,
+    GLOBAL_MOD_SCOPES,
+    GLOBAL_TEACHER_SCOPES,
+    GLOBAL_MANAGER_SCOPES,
+    GLOBAL_BLOCKED_SCOPES,
+    CLASS_STUDENT_SCOPES,
+    CLASS_MOD_SCOPES,
+    CLASS_TEACHER_SCOPES,
+    CLASS_MANAGER_SCOPES,
+    CLASS_BLOCKED_SCOPES,
     BANNED_PERMISSIONS,
-
-    // Page permissions
-    PAGE_PERMISSIONS,
-    CLASS_PERMISSIONS,
-    DEFAULT_CLASS_PERMISSIONS,
-
-    // Socket permissions
-    GLOBAL_SOCKET_PERMISSIONS,
-    CLASS_SOCKET_PERMISSIONS,
-    CLASS_SOCKET_PERMISSION_MAPPER,
+    GUEST_PERMISSIONS,
+    STUDENT_PERMISSIONS,
+    MOD_PERMISSIONS,
+    TEACHER_PERMISSIONS,
+    MANAGER_PERMISSIONS,
 };

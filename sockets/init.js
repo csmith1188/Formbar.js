@@ -1,30 +1,48 @@
-const { SocketUpdates } = require("../modules/socketUpdates");
-const { io } = require("../modules/webServer");
+const { SocketUpdates } = require("@services/socket-updates-service");
+const { io } = require("@modules/web-server");
 const fs = require("fs");
-const userSocketUpdates = {}; // Stores the socket update events for users (keyed by email, then socket.id)
+
+// Stores the socket update events for users (keyed by email, then socket.id)
+const userSocketUpdates = new Map();
+
+/**
+ * Adds a socket update instance for a user
+ * @param {string} email - User's email
+ * @param {string} socketId - Socket ID
+ * @param {SocketUpdates} socketUpdates - SocketUpdates instance
+ */
+function addUserSocketUpdate(email, socketId, socketUpdates) {
+    if (!userSocketUpdates.has(email)) {
+        userSocketUpdates.set(email, new Map());
+    }
+    userSocketUpdates.get(email).set(socketId, socketUpdates);
+}
+
+/**
+ * Removes a socket update instance for a user and cleans up if no more sockets
+ * @param {string} email - User's email
+ * @param {string} socketId - Socket ID
+ */
+function removeUserSocketUpdate(email, socketId) {
+    const userSockets = userSocketUpdates.get(email);
+    if (userSockets) {
+        userSockets.delete(socketId);
+        if (userSockets.size === 0) {
+            userSocketUpdates.delete(email);
+        }
+    }
+}
 
 // Initializes all the websocket routes
+/**
+ * Init Socket Routes.
+ *
+ * @returns {*}
+ */
 function initSocketRoutes() {
     io.on("connection", async (socket) => {
         const socketUpdates = new SocketUpdates(socket);
-        if (socket.request.session.email) {
-            const email = socket.request.session.email;
-            // Store multiple socket updates per user, keyed by socket.id
-            if (!userSocketUpdates[email]) {
-                userSocketUpdates[email] = {};
-            }
-            userSocketUpdates[email][socket.id] = socketUpdates;
-
-            // Cleanup on disconnect
-            socket.on("disconnect", () => {
-                if (userSocketUpdates[email] && userSocketUpdates[email][socket.id]) {
-                    delete userSocketUpdates[email][socket.id];
-                    if (Object.keys(userSocketUpdates[email]).length === 0) {
-                        delete userSocketUpdates[email];
-                    }
-                }
-            });
-        }
+        socket._socketUpdates = socketUpdates;
 
         // Import middleware
         const socketMiddlewareFiles = fs.readdirSync("./sockets/middleware").filter((file) => file.endsWith(".js"));
@@ -35,6 +53,11 @@ function initSocketRoutes() {
         }
 
         const skippedFiles = ["init.js", "middleware", "tests"];
+        /**
+         * Recursively load socket route handlers from a directory.
+         * @param {string} directory - directory.
+         * @returns {void}
+         */
         const loadSockets = (directory) => {
             // If the directory is marked to be skipped, skip it
             if (skippedFiles.includes(directory)) return;
@@ -65,4 +88,6 @@ function initSocketRoutes() {
 module.exports = {
     initSocketRoutes,
     userSocketUpdates,
+    addUserSocketUpdate,
+    removeUserSocketUpdate,
 };

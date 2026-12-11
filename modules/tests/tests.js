@@ -1,104 +1,121 @@
-const { classInformation, Classroom } = require("../class/classroom");
-const { Student } = require("../student");
-const express = require("express");
-const { SocketUpdates } = require("../socketUpdates");
+/**
+ * Shared test helpers for socket unit tests.
+ *
+ * Provides factory functions for creating mock sockets, mock socketUpdates
+ * objects, and populating the in-memory classStateStore with fixture data.
+ *
+ * Usage:
+ *   const { createSocket, createSocketUpdates, createTestClass, createTestUser, testData } =
+ *       require('@modules/tests/tests');
+ */
 
-// Common test data
+const { classStateStore, Classroom } = require("@services/classroom-service");
+const { Student } = require("@services/student-service");
+const { LEVEL_TO_ROLE } = require("@modules/roles");
+const { buildRoleReference } = require("@modules/role-reference");
+
+/** Common test fixture values reused across all socket tests. */
 const testData = {
-    code: "123456",
-    email: "user123",
+    email: "test@test.com",
+    code: "TEST1",
+    classId: 1,
+    userId: 1,
 };
 
 /**
- * Creates a test user with the given email
- * @param {string} email - The email of the test user
- * @param {string} [classId=null] - The class id to add the user to
- * @param {number} [permissions=5] - The permissions level of the user
+ * Returns a mock socket whose `on` and `emit` calls are recorded by Jest spies.
+ * The session is pre-populated with the standard test fixture values.
+ * @returns {Object} Mock socket
  */
-function createTestUser(email, classId, permissions = 5) {
-    const student = new Student(email, 1, permissions, 0, [], [], [], "", false);
-    classInformation.users[email] = student;
-
-    // If a class id is provided, also create the student in the class
-    if (classId) {
-        student.classPermissions = student.permissions;
-        classInformation.classrooms[classId].students[email] = student;
-    }
-    return student;
-}
-
-/**
- * Creates a test class with the given code and name
- * The class id will be the same as the code provided
- * @param {string} code - The code of the test class
- * @param {string} name - The name of the test class
- */
-function createTestClass(code, name) {
-    classInformation.classrooms[code] = new Classroom(code, name, code, 1, [], [], []);
-    return classInformation.classrooms[code];
-}
-
-// Creates an express server for testing
-function createExpressServer() {
-    const app = express();
-    app.set("view engine", "ejs");
-    app.set("views", "./views");
-
-    app.use(express.json());
-    app.use(express.urlencoded({ extended: true }));
-
-    // Middleware to handle responses in tests
-    app.use((req, res, next) => {
-        res.render = function (view, options) {
-            res.status(res.statusCode || 200).json({ view, options });
-        };
-        res.download = function (filePath, fileName) {
-            res.status(200).json({ filePath, fileName });
-        };
-        next();
-    });
-
-    return app;
-}
-
-// Mock socket information for simulating socket.io
 function createSocket() {
     return {
         on: jest.fn(),
         emit: jest.fn(),
+        use: jest.fn(),
+        join: jest.fn(),
+        leave: jest.fn(),
+        id: "test-socket-id",
+        rooms: new Set(["test-socket-id"]),
+        handshake: { address: "127.0.0.1" },
         request: {
             session: {
-                classId: testData.code,
                 email: testData.email,
+                classId: testData.classId,
+                userId: testData.userId,
+                displayName: "Test User",
+                destroy: jest.fn((cb) => cb && cb()),
+                save: jest.fn((cb) => cb && cb()),
             },
-        },
-        handshake: {
-            address: "127.0.0.1",
+            headers: {},
         },
     };
 }
 
-// Mock the socket updates
-// This is to minimize the number of moving parts that could cause a test to fail
-function createSocketUpdates(isMocked = true, socket) {
-    if (!socket && isMocked) {
-        socket = createSocket(socket);
-    }
+/**
+ * Returns a mock socketUpdates object where every method is a Jest spy.
+ * @returns {Object} Mock socketUpdates
+ */
+function createSocketUpdates() {
+    return {
+        classUpdate: jest.fn(),
+        customPollUpdate: jest.fn(),
+        classBannedUsersUpdate: jest.fn(),
+        controlPanelUpdate: jest.fn(),
+        pollUpdate: jest.fn(),
+        getOwnedClasses: jest.fn(),
+        getPollShareIds: jest.fn(),
+        timer: jest.fn(),
+        invalidateClassPollCache: jest.fn(),
+        endClass: jest.fn(),
+    };
+}
 
-    return isMocked
-        ? {
-              endPoll: jest.fn(),
-              classUpdate: jest.fn(),
-              customPollUpdate: jest.fn(),
-          }
-        : new SocketUpdates(socket);
+/**
+ * Creates a Classroom in the classStateStore using the fixed testData.classId.
+ * @param {string} code  - Class access code / key used as `key`.
+ * @param {string} name  - Human-readable class name.
+ * @returns {Object} The classroom object stored in classStateStore.
+ */
+function createTestClass(code, name) {
+    const classroom = new Classroom({
+        id: testData.classId,
+        className: name,
+        key: code,
+        owner: testData.userId,
+        permissions: null,
+    });
+    classroom.id = testData.classId;
+    classStateStore.setClassroom(testData.classId, classroom);
+    return classroom;
+}
+
+/**
+ * Creates a Student in classStateStore (both the global users map and the
+ * classroom's students map, if the classroom already exists).
+ *
+ * @param {string} email       - Student email address.
+ * @param {string} code        - Class code (unused but kept for call-site symmetry).
+ * @param {number} permissions - Class-level permission value (mapped to role name).
+ * @returns {Object} The Student instance added to classStateStore.
+ */
+function createTestUser(email, code, permissions) {
+    const student = new Student(email, testData.userId);
+    const roleName = LEVEL_TO_ROLE[permissions] || "Guest";
+    const classRole = buildRoleReference({ id: Number(permissions), name: roleName });
+    student.roles = { global: [], class: classRole ? [classRole] : [] };
+    student.role = roleName;
+    student.activeClass = testData.classId;
+    classStateStore.setUser(email, student);
+    if (classStateStore.getClassroom(testData.classId)) {
+        classStateStore.setClassroomStudent(testData.classId, email, student);
+    }
+    return student;
 }
 
 module.exports = {
     testData,
-    createTestUser,
-    createTestClass,
-    createExpressServer,
     createSocket,
     createSocketUpdates,
+    createTestClass,
+    createTestUser,
 };

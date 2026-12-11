@@ -1,7 +1,8 @@
 const fs = require("fs");
 const crypto = require("crypto");
-const { dbGet, dbRun } = require("./database");
 require("dotenv").config();
+
+const envFlag = (key) => process.env[key] === "true";
 
 /*
  * Generates a new RSA key pair and saves them to files.
@@ -29,8 +30,8 @@ function generateKeyPair() {
     });
 
     // Write the keys to files
-    fs.writeFileSync("publicKey.pem", publicKey);
-    fs.writeFileSync("privateKey.pem", privateKey);
+    fs.writeFileSync("public-key.pem", publicKey);
+    fs.writeFileSync("private-key.pem", privateKey);
 
     return {
         publicKey,
@@ -38,58 +39,71 @@ function generateKeyPair() {
     };
 }
 
+/**
+ * Load runtime settings, generated keys, and rate-limit values from disk and the environment.
+ *
+ * @returns {*}
+ */
 function getConfig() {
     let publicKey;
     let privateKey;
 
-    // If publicKey.pem or privateKey.pem doesn't exist, create them
-    if (!fs.existsSync("publicKey.pem") || !fs.existsSync("privateKey.pem")) {
+    // If the public key is named publicKey.pem, rename it
+    if (fs.existsSync("publicKey.pem") && !fs.existsSync("public-key.pem")) {
+        fs.renameSync("publicKey.pem", "public-key.pem");
+    }
+
+    // If the private key is named privateKey.pem, rename it
+    if (fs.existsSync("privateKey.pem") && !fs.existsSync("private-key.pem")) {
+        fs.renameSync("privateKey.pem", "private-key.pem");
+    }
+
+    // If public-key.pem or private-key.pem doesn't exist, create them
+    if (!fs.existsSync("public-key.pem") || !fs.existsSync("private-key.pem")) {
         const keyPair = generateKeyPair();
         publicKey = keyPair.publicKey;
         privateKey = keyPair.privateKey;
     } else {
-        publicKey = fs.readFileSync("publicKey.pem", "utf8");
-        privateKey = fs.readFileSync("privateKey.pem", "utf8");
-    }
-
-    // If logNumber.json doesn't exist, create it
-    if (!fs.existsSync("logNumbers.json")) {
-        fs.copyFileSync("logNumbers-template.json", "logNumbers.json");
+        publicKey = fs.readFileSync("public-key.pem", "utf8");
+        privateKey = fs.readFileSync("private-key.pem", "utf8");
     }
 
     // If there is no .env file, create one from the template
     if (!fs.existsSync(".env")) fs.copyFileSync(".env-template", ".env");
 
-    // Ensure the Formbar Developer Pool exists in the database
-    dbGet("SELECT * FROM digipog_pools WHERE id = 0").then(async (formbarDevPool) => {
-        if (!formbarDevPool) {
-            await dbRun("INSERT INTO digipog_pools (id, name, description, amount) VALUES (?, ?, ?, ?)", [
-                0,
-                "Formbar Developer Pool",
-                "Formbar Developer pog pool. Accumulates from the 10% tax on digipog transactions.",
-                0,
-            ]);
-            await dbRun("INSERT INTO digipog_pool_users (pool_id, user_id, owner) VALUES (?, ?, ?)", [0, 1, 1]);
-        }
-    });
-
     return {
-        logNumbers: JSON.parse(fs.readFileSync("logNumbers.json", "utf8")),
         settings: {
             port: +process.env.PORT || 420,
-            whitelistActive: process.env.WHITELIST_ENABLED === "true",
-            blacklistActive: process.env.BLACKLIST_ENABLED === "true",
-            emailEnabled: process.env.EMAIL_ENABLED === "true",
-            googleOauthEnabled: process.env.GOOGLE_OAUTH_ENABLED === "true",
+            emailEnabled: envFlag("EMAIL_ENABLED"),
+
+            ipAccess: {
+                whitelistEnabled: envFlag("WHITELIST_ENABLED"),
+                blacklistEnabled: envFlag("BLACKLIST_ENABLED"),
+            },
+
+            // Multiplier applied to all per-user request limits.
+            // Set > 1 (e.g. 10) to relax limits during automated testing.
+            rateLimitMultiplier: Math.max(0.1, parseFloat(process.env.RATE_LIMIT_MULTIPLIER ?? "1")) || 1,
         },
+
+        // Rate limiter defaults (can be overridden via env)
+        rateLimit: {
+            basePoints: parseInt(process.env.RATE_LIMIT_BASE_POINTS, 10) || 200, // Base points applied before multiplier (default: 100 requests)
+            durationSeconds: parseInt(process.env.RATE_LIMIT_DURATION_SECONDS, 10) || 900, // Window duration in seconds (default: 15m)
+        },
+
+        // Rate limit for digipogs setitngs
+        digipogRateLimit: {
+            maxAttempts: parseInt(process.env.DIGIPOG_RATE_LIMIT_MAX_ATTEMPTS, 10) || 5,
+            lockoutDuration: parseInt(process.env.DIGIPOG_RATE_LIMIT_LOCKOUT_DURATION, 10) || 15 * 60 * 1000, // 15 minutes in milliseconds
+            attemptWindow: parseInt(process.env.DIGIPOG_RATE_LIMIT_ATTEMPT_WINDOW, 10) || 5 * 60 * 1000, // 5 minute sliding window
+            minDelayBetweenAttempts: parseInt(process.env.DIGIPOG_RATE_LIMIT_MIN_DELAY_BETWEEN_ATTEMPTS, 10) || 500, // 500ms minimum delay
+        },
+
         publicKey: publicKey,
         privateKey: privateKey,
-        rateLimit: {
-            maxAttempts: 5,
-            lockoutDuration: 15 * 60 * 1000, // 15 minutes in milliseconds
-            attemptWindow: 5 * 60 * 1000, // 5 minute sliding window
-            minDelayBetweenAttempts: 500, // 500ms minimum delay
-        },
+        frontendUrl: process.env.FRONTEND_URL,
+        envFlag,
     };
 }
 

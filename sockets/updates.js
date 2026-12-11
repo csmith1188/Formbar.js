@@ -1,19 +1,17 @@
-const { logger } = require("../modules/logger");
+const { SCOPES } = require("@modules/permissions");
+const { onSocketEvent, hasClassScope } = require("@modules/socket-event-middleware");
 
 module.exports = {
     run(socket, socketUpdates) {
         socket.on("classUpdate", () => {
-            logger.log("info", `[classUpdate] ip=(${socket.handshake.address}) session=(${JSON.stringify(socket.request.session)})`);
             socketUpdates.classUpdate(socket.request.session.classId, { global: false });
         });
 
-        socket.on("customPollUpdate", () => {
-            logger.log("info", `[customPollUpdate] ip=(${socket.handshake.address}) session=(${JSON.stringify(socket.request.session)})`);
-
-            socketUpdates.customPollUpdate(socket.request.session.email);
+        onSocketEvent(socket, "customPollUpdate", hasClassScope(SCOPES.CLASS.POLL.CREATE), async (socketContext) => {
+            socketUpdates.customPollUpdate(socketContext.session.email);
         });
 
-        socket.on("classBannedUsersUpdate", () => {
+        onSocketEvent(socket, "classBannedUsersUpdate", hasClassScope(SCOPES.CLASS.STUDENTS.BAN), async () => {
             socketUpdates.classBannedUsersUpdate();
         });
     },

@@ -1,4 +1,22 @@
-const { logger } = require("./logger");
+/**
+ * Flatten an object's string values into a single array.
+ * Traverses nested objects recursively and collects strings.
+ *
+ * @param {Object} obj - The object to flatten.
+ * @returns {string[]} An array containing all string values found in the object.
+ */
+function flattenObject(obj) {
+    const flattenedArray = [];
+    for (const value of Object.values(obj)) {
+        if (typeof value === "string") {
+            flattenedArray.push(value);
+        } else if (typeof value === "object" && value !== null) {
+            flattenedArray.push(...flattenObject(value));
+        }
+    }
+
+    return flattenedArray;
+}
 
 /**
  * Converts HSL color values to Hex color values
@@ -9,8 +27,6 @@ const { logger } = require("./logger");
  */
 function convertHSLToHex(hue, saturation, lightness) {
     try {
-        logger.log("info", `[convertHSLToHex] hue=${hue}, saturation=${saturation}, lightness=${lightness}`);
-
         // Normalize lightness to range 0-1
         lightness /= 100;
 
@@ -18,6 +34,12 @@ function convertHSLToHex(hue, saturation, lightness) {
         const chroma = (saturation * Math.min(lightness, 1 - lightness)) / 100;
 
         // Function to get color component
+        /**
+         * Convert one HSL channel into its hexadecimal color component.
+         *
+         * @param {*} colorIndex - colorIndex.
+         * @returns {*}
+         */
         function getColorComponent(colorIndex) {
             try {
                 const colorPosition = (colorIndex + hue / 30) % 12;
@@ -33,8 +55,6 @@ function convertHSLToHex(hue, saturation, lightness) {
         }
 
         // Return the hex color
-        logger.log("verbose", `[convertHSLToHex]  color=(${getColorComponent(0)}${getColorComponent(8)}${getColorComponent(4)})`);
-
         let red = getColorComponent(0);
         let green = getColorComponent(8);
         let blue = getColorComponent(4);
@@ -56,7 +76,6 @@ function convertHSLToHex(hue, saturation, lightness) {
  */
 function generateColors(amount) {
     try {
-        logger.log("info", `[generateColors] amount=(${amount})`);
         // Initialize colors array
         let colors = [];
 
@@ -77,13 +96,18 @@ function generateColors(amount) {
         }
 
         // Return the colors array
-        logger.log("verbose", `[generateColors] colors=(${colors})`);
         return colors;
     } catch (err) {
         return err;
     }
 }
 
+/**
+ * Generate a short random key for temporary codes and other lightweight identifiers.
+ *
+ * @param {*} size - size.
+ * @returns {*}
+ */
 function generateKey(size) {
     let key = "";
     for (let i = 0; i < size; i++) {
@@ -95,6 +119,12 @@ function generateKey(size) {
     return key;
 }
 
+/**
+ * Camel Case To Normal.
+ *
+ * @param {*} str - str.
+ * @returns {*}
+ */
 function camelCaseToNormal(str) {
     let result = str.replace(/([A-Z])/g, " $1");
     result = result.charAt(0).toUpperCase() + result.slice(1);
@@ -102,6 +132,7 @@ function camelCaseToNormal(str) {
 }
 
 module.exports = {
+    flattenObject,
     convertHSLToHex,
     generateColors,
     generateKey,
