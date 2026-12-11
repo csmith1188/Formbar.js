@@ -25,7 +25,6 @@ jobs:
           path: wiki-repo
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Copy Markdown Files
       - name: Sync Wiki Files
         run: |
           rsync -a --delete --exclude='.git/' wiki/ wiki-repo/
