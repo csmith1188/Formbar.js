@@ -4,6 +4,8 @@ const config = require('./config')
 /** @type {import('redis').RedisClientType | null} */
 let redisClient = null
 
+const GlobalState = {}
+
 /**
  * Initializes the redis client
  */
@@ -37,7 +39,11 @@ async function initRedis() {
  * @returns {Promise<boolean|undefined>} Whether the value was set, or undefined when Redis is unavailable
  */
 async function redisSet(key, value, property = null) {
-    if (!config.redisEnabled || !redisClient || !redisClient.isReady) return undefined // Break if redis is disabled, null, or not ready
+    if (!config.redisEnabled || !redisClient || !redisClient.isReady) {
+        if (property) GlobalState[key][property] = value
+        else GlobalState[key] = value
+        return undefined // Break if redis is disabled, null, or not ready. Still set the value to
+    }
 
     if (property) {
         await redisClient.hSet(key, property, value)
@@ -77,7 +83,10 @@ async function redisJsonSet(key, value, path = '$') {
  * @returns {*} - Returns the value associated with the key.
  */
 async function redisGet(key, property = null) {
-    if (!config.redisEnabled || !redisClient || !redisClient.isReady) return undefined // Break if redis is disabled, null, or not ready
+    if (!config.redisEnabled || !redisClient || !redisClient.isReady) {
+        if (property) return GlobalState[key][property]
+        else return GlobalState[key]
+    }
 
     let value
 
@@ -96,10 +105,10 @@ async function redisGet(key, property = null) {
 /**
  * Gets a JSON value from redis.
  * @param {string} key - The key for the value you are trying to get
- * @param {string} [path] - Optional JSONPath to retrieve from the value
+ * @param {string} [path='$'] - Optional JSONPath to retrieve from the value
  * @returns {Promise<*|undefined>} The JSON value, or undefined when Redis is unavailable
  */
-async function redisJsonGet(key, path = null) {
+async function redisJsonGet(key, path = '$') {
     if (!config.redisEnabled || !redisClient || !redisClient.isReady) return undefined
 
     if (path) return redisClient.json.get(key, { path })
