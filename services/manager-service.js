@@ -4,6 +4,8 @@ const jwt = require("jsonwebtoken");
 const MANAGER_SORTS = {
     name: "LOWER(COALESCE(u.displayName, u.email)) ASC, u.id ASC",
     permission: "perm_level DESC, LOWER(COALESCE(u.displayName, u.email)) ASC, u.id ASC",
+    // User ids are sequential, so a higher id means a newer account
+    creation: "u.id DESC",
 };
 
 const GLOBAL_PERMISSION_LEVEL_SQL = `
@@ -149,6 +151,15 @@ async function getPendingUsers(search = "", sortBy = "name") {
     }
 
     pendingUsers.sort((a, b) => {
+        if (sortBy === "creation") {
+            // Token-only pending users have no database id yet, so they are the newest
+            const aId = Number(a.id);
+            const bId = Number(b.id);
+            const aIsNew = Number.isNaN(aId);
+            const bIsNew = Number.isNaN(bId);
+            if (aIsNew !== bIsNew) return aIsNew ? -1 : 1;
+            if (!aIsNew && aId !== bId) return bId - aId;
+        }
         if (sortBy === "permission") {
             if (b.permissions !== a.permissions) {
                 return b.permissions - a.permissions;
