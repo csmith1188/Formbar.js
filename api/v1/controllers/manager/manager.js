@@ -67,7 +67,7 @@ module.exports = (router) => {
      *         description: Sort key for returned users
      *         schema:
      *           type: string
-     *           enum: [name, permission]
+     *           enum: [name, permission, creation]
      *           default: name
      *     responses:
      *       200:
@@ -127,8 +127,15 @@ module.exports = (router) => {
         const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
         const sortBy = typeof req.query.sortBy === "string" ? req.query.sortBy.trim().toLowerCase() : "name";
 
-        if (sortBy !== "name" && sortBy !== "permission") {
-            throw new ValidationError("Invalid sortBy. Expected 'name' or 'permission'.");
+        if (
+			sortBy !== "name_ascending" &&
+			sortBy !== "permission_ascending" &&
+			sortBy !== "creation_ascending" &&
+			sortBy !== "name_descending" &&
+			sortBy !== "permission_descending" &&
+			sortBy !== "creation_descending"
+		) {
+            throw new ValidationError("Invalid sortBy. Expected one of: 'name_ascending', 'permission_ascending', 'creation_ascending', 'name_descending', 'permission_descending' or 'creation_descending'.");
         }
 
         // Grab manager data and send it back as a JSON response

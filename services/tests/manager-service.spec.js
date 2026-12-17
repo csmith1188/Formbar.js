@@ -211,6 +211,27 @@ describe("getManagerDataPaginated()", () => {
         expect(mixedUser.permissions).toBe(0);
     });
 
+    it("sorts by creation with the newest users first", async () => {
+        const result = await getManagerDataPaginated({ sortBy: "creation" });
+        const ids = result.users.map((u) => u.id);
+        expect(ids).toEqual([...ids].sort((a, b) => b - a));
+        expect(result.users[0].email).toBe("user5@test.com");
+    });
+
+    it("pages creation-sorted users by id", async () => {
+        const result = await getManagerDataPaginated({ sortBy: "creation", limit: 2, offset: 2 });
+        expect(result.users.map((u) => u.email)).toEqual(["user3@test.com", "user2@test.com"]);
+    });
+
+    it("sorts pending users by creation with token-only users first", async () => {
+        const fakeToken = jwt.sign({ email: "pending@example.com", displayName: "Pending", permissions: 2, newSecret: "secret123" }, "test-secret");
+        await mockDatabase.dbRun("INSERT INTO temp_user_creation_data (token) VALUES (?)", [fakeToken]);
+        await mockDatabase.dbRun("UPDATE users SET verified = 0 WHERE email IN ('user1@test.com', 'user2@test.com')");
+
+        const result = await getManagerDataPaginated({ sortBy: "creation" });
+        expect(result.pendingUsers.map((u) => u.email)).toEqual(["pending@example.com", "user2@test.com", "user1@test.com"]);
+    });
+
     it("falls back to name sort for an unknown sortBy value", async () => {
         const result = await getManagerDataPaginated({ sortBy: "unknown_sort" });
         expect(result.users).toHaveLength(5);
