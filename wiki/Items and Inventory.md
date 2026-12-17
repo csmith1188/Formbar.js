@@ -1,5 +1,3 @@
-# Items and Inventory
-
 ## Obtaining Items
 
 Items are obtained through exchanges and pool creation. When you create a pool, 100 shares (by default) will be added to your inventory. These shares can be exchanged with other users to give them some ownership of a pool. Pool payouts are based on the amount of shares you own in a pool. 

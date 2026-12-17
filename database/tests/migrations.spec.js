@@ -76,6 +76,15 @@ describe("v2 to v3 migration chain", () => {
         expect(roles.every((role) => role.count === 1)).toBe(true);
     });
 
+    it("reports progress before each step and once all are done", async () => {
+        const fresh = await openDatabase(INIT_SQL);
+        const onProgress = jest.fn();
+        await runMigrations(fresh, { log: () => {}, onProgress });
+        const total = onProgress.mock.calls.length - 1;
+        expect(onProgress.mock.calls.map(([completed]) => completed)).toEqual([...Array(total + 1).keys()]);
+        expect(onProgress).toHaveBeenLastCalledWith(total, total);
+    });
+
     describe("a v2 database", () => {
         let database;
 

@@ -146,11 +146,13 @@ async function validateExchangePartyFields(exchangeParty, payload, name, payload
     if (typeof exchangeParty !== "object") {
         throw new ValidationError(`'${name}' must be an object.`);
     }
-    if (exchangeParty.id == null || exchangeParty.id <= 0) {
-        throw new ValidationError(`'id' field of '${name}' must be a valid user or pool ID.`);
-    }
     if (exchangeParty.type == null || !(ALLOWED_EXCHANGE_TYPES.includes(exchangeParty.type))) {
         throw new ValidationError(`'type' field of '${name}' must be either 'user' or 'pool'.`);
+    }
+    // Pool ID 0 is the Formbar Developer Pool, so pools allow 0 while users start at 1
+    const minimumId = exchangeParty.type === "pool" ? 0 : 1;
+    if (!Number.isInteger(exchangeParty.id) || exchangeParty.id < minimumId) {
+        throw new ValidationError(`'id' field of '${name}' must be a valid user or pool ID.`);
     }
 
     let exchangeAccount = exchangeParty.type === "user" ? await getUserDataFromDb(exchangeParty.id) : await getPoolById(exchangeParty.id);
@@ -290,7 +292,7 @@ async function createExchange(exchange) {
             await dbRun("BEGIN IMMEDIATE TRANSACTION");
             {
                 if (offerDigipogs > 0) {
-                    exchangeDigipogs(offerDigipogs, from.type, from.id, to.type, to.id);
+                    await exchangeDigipogs(offerDigipogs, from.type, from.id, to.type, to.id);
                 }
                 // Transfer items
                 for (const [itemId, quantity] of Object.entries(offerItems)) {
@@ -535,8 +537,8 @@ function buildSideCondition(side, userId, topHoldingPools) {
 }
 
 /**
- * List exchanges visible to a user, with pagination and optional filters, oldest first. Filtering and
- * pagination happen in SQL, so the cost depends on the page size and not on how many exchanges exist.
+ * List exchanges visible to a user, with pagination and optional filters, most recently updated first.
+ * Filtering and pagination happen in SQL, so only the requested page is loaded and formatted.
  * @param {number} userId
  * @param {{limit?: number, offset?: number, filters?: string[]}} options
  * @returns {Promise<{success: boolean, data: {exchanges: Object[]}, pagination: {total: number, limit: number, offset: number, hasMore: boolean}}>}
@@ -585,7 +587,11 @@ async function getExchangesForUser(userId, options) {
 
     const whereClause = `WHERE ${conditions.join(" AND ")}`;
     const { total } = await dbGet(`SELECT COUNT(*) AS total FROM exchanges ${whereClause}`, params);
-    const rows = await dbGetAll(`SELECT * FROM exchanges ${whereClause} ORDER BY id ASC LIMIT ? OFFSET ?`, [...params, limit, offset]);
+    const rows = await dbGetAll(`SELECT * FROM exchanges ${whereClause} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`, [
+        ...params,
+        limit,
+        offset,
+    ]);
     const exchanges = rows.map((row) => formatExchangeFromDbToApi(row));
 
     return {
