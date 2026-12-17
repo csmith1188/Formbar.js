@@ -185,6 +185,27 @@ function getEligiblePollStudents(classroom) {
     });
 }
 
+/**
+ * Gets the disabled voters that should carry over to the next poll.
+ * Students who are offline or on break are dropped because updateExcludedRespondents
+ * adds them automatically and they should be able to vote again once they return.
+ *
+ * @param {Object} classroom - The classroom whose poll is being cleared.
+ * @returns {number[]} Student IDs that stay disabled.
+ */
+function getPersistentExcludedRespondents(classroom) {
+    const excluded = Array.isArray(classroom.poll?.excludedRespondents) ? classroom.poll.excludedRespondents.map(Number) : [];
+    if (excluded.length === 0) return [];
+
+    const unavailableIds = new Set(
+        Object.values(classroom.students || {})
+            .filter((student) => student && (student.isOffline || student.break === true || student.onBreak))
+            .map((student) => Number(student.id))
+    );
+
+    return excluded.filter((id) => !unavailableIds.has(id));
+}
+
 function getAutoEndDelay(classroom, autoEndTimer) {
     const configuredDelay = normalizePositiveNumber(autoEndTimer);
     if (configuredDelay === null) return null;
@@ -650,13 +671,15 @@ async function savePollAnswersToHistory(classroom, currentPollId, classId, saved
  * @param {number} classId - The ID of the class.
  * @param {Object} userSession - The user session object.
  * @param {boolean} [updateClass=true] - Whether to update the class state after clearing the poll.
+ * @param {boolean} [resetExcludedRespondents=false] - Whether to also re-enable every disabled voter.
  * @returns {Promise<void>}
  */
-async function clearPoll(classId, userSession, updateClass = true) {
+async function clearPoll(classId, userSession, updateClass = true, resetExcludedRespondents = false) {
     const classroom = classStateStore.getClassroom(classId);
     deleteWatchedPoll(classId);
 
     const pollSnapshot = structuredClone(classroom.poll);
+    const keptExcludedRespondents = resetExcludedRespondents ? [] : getPersistentExcludedRespondents(classroom);
     let currentPollId = pollRuntimeStore.getLastSavedPollId(classId);
     const savedPollResponses = pollSnapshot.responses;
 
@@ -678,7 +701,7 @@ async function clearPoll(classId, userSession, updateClass = true) {
         endTime: null,
         autoEndTimer: null,
         autoEndThreshold: null,
-        excludedRespondents: [],
+        excludedRespondents: keptExcludedRespondents,
     };
 
     if (currentPollId) {

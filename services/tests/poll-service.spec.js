@@ -66,6 +66,7 @@ jest.mock("@stores/poll-runtime-store", () => ({
 
 const {
     createPoll,
+    clearPoll,
     updatePoll,
     sendPollResponse,
     getPollResponses,
@@ -292,6 +293,50 @@ describe("poll auto-end options", () => {
         await jest.advanceTimersByTimeAsync(1000);
 
         expect(classroom.poll.status).toBe(true);
+    });
+
+    it("keeps disabled voters when a new poll replaces the current one", async () => {
+        const classroom = setupActiveClassroom();
+        classroom.poll.excludedRespondents = [10];
+
+        await createPoll(1, basePollData, teacherSession);
+
+        expect(classroom.poll.excludedRespondents).toEqual([10]);
+    });
+
+    it("keeps disabled voters when the poll is cleared, but not when the class ends", async () => {
+        const classroom = setupActiveClassroom();
+        classroom.poll.excludedRespondents = [10];
+
+        await updatePoll(1, {}, teacherSession);
+        expect(classroom.poll.excludedRespondents).toEqual([10]);
+
+        await clearPoll(1, teacherSession, false, true);
+        expect(classroom.poll.excludedRespondents).toEqual([]);
+    });
+
+    it("does not carry over offline or on-break students as disabled voters", async () => {
+        const classroom = setupActiveClassroom({
+            students: {
+                "student1@test.com": { id: 10, email: "student1@test.com", pollRes: { buttonRes: "", textRes: "" }, isOffline: false },
+                "student2@test.com": { id: 11, email: "student2@test.com", pollRes: { buttonRes: "", textRes: "" }, isOffline: true },
+                "student3@test.com": { id: 12, email: "student3@test.com", pollRes: { buttonRes: "", textRes: "" }, isOffline: false, break: true },
+            },
+        });
+        classroom.poll.excludedRespondents = [10, 11, 12];
+
+        await createPoll(1, basePollData, teacherSession);
+
+        expect(classroom.poll.excludedRespondents).toEqual([10]);
+    });
+
+    it("uses the disabled voters sent with a new poll instead of the previous ones", async () => {
+        const classroom = setupActiveClassroom();
+        classroom.poll.excludedRespondents = [10];
+
+        await createPoll(1, { ...basePollData, excludedRespondents: [11] }, teacherSession);
+
+        expect(classroom.poll.excludedRespondents).toEqual([11]);
     });
 });
 
