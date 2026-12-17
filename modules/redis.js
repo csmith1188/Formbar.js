@@ -54,7 +54,7 @@ async function redisSet(key, value, property = null) {
     if (!config.redisEnabled || !redisClient || !redisClient.isReady) {
         if (property) GlobalState[key][property] = value
         else GlobalState[key] = value
-        return undefined // Break if redis is disabled, null, or not ready. Still set the value to
+        return undefined // Break if redis is disabled, null, or not ready. Still set the value in memory
     }
 
     value = JSON.stringify(value)
