@@ -50,7 +50,7 @@ async function initRedis() {
  * @param {string} [property] - Optional hash field to set
  * @returns {Promise<boolean|undefined>} Whether the value was set, or undefined when Redis is unavailable
  */
-async function redisSet(key, value, property = null) {
+async function setState(key, value, property = null) {
     if (!config.redisEnabled || !redisClient || !redisClient.isReady) {
         if (property) GlobalState[key][property] = value
         else GlobalState[key] = value
@@ -60,10 +60,10 @@ async function redisSet(key, value, property = null) {
     value = JSON.stringify(value)
 
     if (property) {
-        let foo = await redisGet(key)
+        let foo = await getState(key)
         if (!foo) foo = {}
         if (typeof foo === 'object') foo[property] = value
-        await redisSet(key, foo)
+        await setState(key, foo)
     } else {
         await redisClient.set(key, value)
     }
@@ -77,7 +77,7 @@ async function redisSet(key, value, property = null) {
  * @param {string} [property] - (Optional) If the value for the key is an object, this gets a specific property of the value.
  * @returns {*} - Returns the value associated with the key.
  */
-async function redisGet(key, property = null) {
+async function getState(key, property = null) {
     if (!config.redisEnabled || !redisClient || !redisClient.isReady) {
         if (property) return GlobalState[key][property]
         else return GlobalState[key]
@@ -88,9 +88,7 @@ async function redisGet(key, property = null) {
     if (property) {
         if (typeof property !== 'string') throw new Error('Property must be a string')
         else {
-            let foo = await redisGet(key)
-            console.log(foo)
-            console.log(typeof foo)
+            let foo = await getState(key)
             if (typeof foo !== 'object') throw new Error(`Fetching property from non-object with key "${key}"`)
             else if (foo[property]) value = foo[property]
             else value = undefined
@@ -106,8 +104,7 @@ async function redisGet(key, property = null) {
 }
 
 module.exports = {
-    redisClient,
     initRedis,
-    redisSet,
-    redisGet
+    setState,
+    getState
 }

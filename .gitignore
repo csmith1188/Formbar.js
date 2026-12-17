@@ -13,3 +13,5 @@ logs/
 *.pem
 
 docs/onboarding/html/*.html
+*.db-shm
+*.db-wal

@@ -16,7 +16,7 @@ if (!fs.existsSync("database/database.db")) {
     return;
 }
 
-const { initRedis, redisClient } = require("@modules/redis.js");
+const { initRedis } = require("@modules/redis.js");
 
 // Custom modules
 const authentication = require("@middleware/authentication.js");
