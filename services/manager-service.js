@@ -2,10 +2,13 @@ const { dbGetAll, dbGet } = require("@modules/database");
 const jwt = require("jsonwebtoken");
 
 const MANAGER_SORTS = {
-    name: "LOWER(COALESCE(u.displayName, u.email)) ASC, u.id ASC",
-    permission: "perm_level DESC, LOWER(COALESCE(u.displayName, u.email)) ASC, u.id ASC",
-    // User ids are sequential, so a higher id means a newer account
-    creation: "u.id DESC",
+    name_ascending: "LOWER(COALESCE(u.displayName, u.email)) ASC, u.id ASC",
+    permission_ascending: "perm_level ASC, LOWER(COALESCE(u.displayName, u.email)) ASC, u.id ASC",
+    creation_ascending: "u.id ASC",
+
+    name_descending: "LOWER(COALESCE(u.displayName, u.email)) DESC, u.id ASC",
+    permission_descending: "perm_level DESC, LOWER(COALESCE(u.displayName, u.email)) ASC, u.id ASC",
+    creation_descending: "u.id DESC",
 };
 
 const GLOBAL_PERMISSION_LEVEL_SQL = `
@@ -152,7 +155,6 @@ async function getPendingUsers(search = "", sortBy = "name") {
 
     pendingUsers.sort((a, b) => {
         if (sortBy === "creation") {
-            // Token-only pending users have no database id yet, so they are the newest
             const aId = Number(a.id);
             const bId = Number(b.id);
             const aIsNew = Number.isNaN(aId);
@@ -163,6 +165,20 @@ async function getPendingUsers(search = "", sortBy = "name") {
         if (sortBy === "permission") {
             if (b.permissions !== a.permissions) {
                 return b.permissions - a.permissions;
+            }
+        }
+
+        if (sortBy === "creation_reversed") {
+            const aId = Number(a.id);
+            const bId = Number(b.id);
+            const aIsNew = Number.isNaN(aId);
+            const bIsNew = Number.isNaN(bId);
+            if (aIsNew !== bIsNew) return aIsNew ? 1 : -1;
+            if (!aIsNew && aId !== bId) return aId - bId;
+        }
+        if (sortBy === "permission_reversed") {
+            if (b.permissions !== a.permissions) {
+                return a.permissions - b.permissions;
             }
         }
         return String(a.displayName || a.email).localeCompare(String(b.displayName || b.email));

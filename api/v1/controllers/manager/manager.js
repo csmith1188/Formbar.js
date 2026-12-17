@@ -128,11 +128,14 @@ module.exports = (router) => {
         const sortBy = typeof req.query.sortBy === "string" ? req.query.sortBy.trim().toLowerCase() : "name";
 
         if (
-			sortBy !== "name" &&
-			sortBy !== "permission" &&
-			sortBy !== "creation"
+			sortBy !== "name_ascending" &&
+			sortBy !== "permission_ascending" &&
+			sortBy !== "creation_ascending" &&
+			sortBy !== "name_descending" &&
+			sortBy !== "permission_descending" &&
+			sortBy !== "creation_descending"
 		) {
-            throw new ValidationError("Invalid sortBy. Expected 'name', 'permission', or 'creation'.");
+            throw new ValidationError("Invalid sortBy. Expected one of: 'name_ascending', 'permission_ascending', 'creation_ascending', 'name_descending', 'permission_descending' or 'creation_descending'.");
         }
 
         // Grab manager data and send it back as a JSON response
