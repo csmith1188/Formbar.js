@@ -231,7 +231,7 @@ async function endClass(classId, userSession) {
 
     // You may notice that we're not calling a classUpdate here.
     // This is because clearPoll indirectly calls it. Sorry.
-    await clearPoll(classId, userSession, true);
+    await clearPoll(classId, userSession, true, true);
 
     advancedEmitToClass("isClassActive", classId, {}, classStateStore.getClassroom(classId).isActive);
 }
