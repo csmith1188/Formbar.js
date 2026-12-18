@@ -4,8 +4,8 @@ const config = require('./config')
 /** @type {import('redis').RedisClientType | null} */
 let redisClient = null
 
-const GlobalState = {}
 
+const GlobalState = {}
 /**
  * Initializes the redis client
  */
