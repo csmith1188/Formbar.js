@@ -31,6 +31,7 @@ Follow these instructions to run both pieces on your local machine.
 - **Code Editor**: VS Code, WebStorm, or your preferred editor
 - **Database Browser**: SQLite Browser for database inspection
 - **API Testing Tool**: Postman or Insomnia for API testing
+- **Redis**: Redis server for state information
 
 ### System Requirements
 - **Operating System**: Windows, macOS, or Linux
@@ -109,6 +110,19 @@ This will install all dependencies listed in `package.json`, including:
 - SQLite3 for database
 - Winston for logging
 - And many more...
+
+#### Redis
+
+If you are using Redis, you will need some sort of Linux terminal. For windows, the easiest way is to use Docker. Configure the Redis URL in the `.env`, and set `REDIS_ENABLED` to `true`. 
+
+[Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/)
+
+Once you install docker, you can install and run Redis with this command:
+
+`docker run --name redis -p <PORT>:<PORT> redis`
+
+Docker should automatically install Redis if it isn't already installed. A helpful tool to visualize the data set in your Redis server is [Redis Insight](https://redis.io/insight/)
+
 
 ### 3. Environment Configuration
 
